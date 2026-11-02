@@ -37,6 +37,25 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /** Configuration boundaries of the new opt-in scan path. */
 class MySqlCompositeKeysetTableFactoryTest {
     @Test
+    void rejectsQualifiedOrQuotedNamesOnlyOnNewPath() {
+        for (String table : Arrays.asList("app.orders", "`orders`", "\"orders\"", " ")) {
+            Map<String, String> composite = options();
+            composite.put("table-name", table);
+            assertThatThrownBy(() -> FactoryMocks.createTableSource(schema(), composite))
+                    .hasStackTraceContaining("unqualified, unquoted table-name");
+        }
+        Map<String, String> legacy = options();
+        legacy.remove("scan.partition.columns");
+        legacy.put("scan.partition.column", "id");
+        legacy.put("table-name", "app.orders");
+        assertThat(FactoryMocks.createTableSource(schema(), legacy))
+                .isInstanceOf(JdbcDynamicTableSource.class);
+        legacy.put("scan.partition.aware", "oceanbase");
+        assertThatThrownBy(() -> FactoryMocks.createTableSource(schema(), legacy))
+                .hasStackTraceContaining("unqualified, unquoted table-name");
+    }
+
+    @Test
     void acceptsTwoNonUniqueColumnsWithoutDeclaredPrimaryKey() {
         assertThat(FactoryMocks.createTableSource(schema(), options()))
                 .isInstanceOf(JdbcDynamicTableSource.class);

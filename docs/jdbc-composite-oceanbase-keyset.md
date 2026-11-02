@@ -69,6 +69,8 @@ WHERE ((id, sales_order_id) >= (?, ?)
 
 探查串行执行，共用一个连接，单个分区内复用 PreparedStatement；分区结束后释放 Statement。瞬态失败退避重试，连接异常重建连接并重试当前游标；总超时覆盖版本检查、分区枚举、全部分区探查与退避。读取并行度由 Flink Source 并行度控制。
 
+日志包含每个分区的开始/完成、分区耗时及 Split/查询数量；每新增 1000 个 Split 或经过 30 秒，在查询/分片检查点输出进度。最终成功/失败汇总含 `splits`、`queries`（包含重试的执行尝试）、`nextDistinct`、`retries`、`reconnects`、`elapsedMs` 和 `failureType`。重试附带 SQLState/错误码。日志不输出边界值和绑定参数；重复元组超过目标行数时每个分区首次输出告警。没有后台心跳线程，因此单次阻塞查询仍受 Driver 超时控制。
+
 全局 LIMIT 下推时沿用现有单查询降级语义，避免给每个分区分别施加 LIMIT。
 
 ## 上线条件与限制

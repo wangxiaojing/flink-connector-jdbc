@@ -189,6 +189,22 @@ Connector Options
       <td>The column name used for partitioning the input. See the following <a href="#partitioned-scan">Partitioned Scan</a> section for more details.</td>
     </tr>
     <tr>
+      <td><h5>scan.partition.columns</h5></td>
+      <td>optional</td>
+      <td>no</td>
+      <td style="word-wrap: break-word;">(none)</td>
+      <td>String</td>
+      <td>Exactly two ordered, distinct, NOT NULL physical columns for dynamic-keyset scans, for example <code>id,sales_order_id</code>. Mutually exclusive with <code>scan.partition.column</code>.</td>
+    </tr>
+    <tr>
+      <td><h5>scan.partition.aware</h5></td>
+      <td>optional</td>
+      <td>no</td>
+      <td style="word-wrap: break-word;">none</td>
+      <td>String</td>
+      <td>Physical partition awareness: <code>none</code> or <code>oceanbase</code>. Requires dynamic-keyset. OceanBase mode enumerates single-level physical partitions and performs keyset discovery and reads within each partition; supports either singular or composite columns.</td>
+    </tr>
+    <tr>
       <td><h5>scan.partition.num</h5></td>
       <td>optional</td>
       <td>no</td>
@@ -435,7 +451,7 @@ See [CREATE TABLE DDL]({{< ref "docs/dev/table/sql/create" >}}#create-table) for
 
 To accelerate reading data in parallel `Source` task instances, Flink provides partitioned scan feature for JDBC table.
 
-All the following scan partition options must all be specified if any of them is specified. They describe how to partition the table when reading in parallel from multiple tasks.
+For the default `fixed-range` strategy, all the following scan partition options must be specified if any of them is specified. They describe how to partition the table when reading in parallel from multiple tasks.
 The `scan.partition.column` must be a numeric, date, or timestamp column from the table in question. Notice that `scan.partition.lower-bound` and `scan.partition.upper-bound` are used to decide the partition stride and filter the rows in table. If it is a batch job, it also doable to get the max and min value first before submitting the flink job.
 
 - `scan.partition.column`: The column name used for partitioning the input.
@@ -469,7 +485,7 @@ The strategy runs a bounded snapshot only. It neither reads a binlog nor capture
 
 Requirements and limitations:
 
-- Currently only the MySQL dialect is accepted.
+- For the original singular-column path without physical partition awareness, only the MySQL dialect is accepted.
 - The partition column must be declared `NOT NULL` and must also be non-null in the physical table. Null keys are outside every generated range.
 - Use an indexed, stable, orderable column. A primary key or unique key is recommended. Without a suitable index, boundary discovery can repeatedly scan and sort the table.
 - `scan.partition.chunk-size` controls boundary sampling, not the final Flink parallelism. The number of discovered ranges controls the number of input splits. Duplicate key values can make a range larger than the configured chunk size.
@@ -481,6 +497,29 @@ Requirements and limitations:
 - `scan.partition.max-splits` bounds the eager split list held during planning. Increase the chunk size first when this guard is reached; raising the limit also increases JobManager memory and scheduling load.
 - Concurrent inserts, updates, or deletes can move rows across discovered ranges. This source does not establish one database-wide repeatable-read snapshot across connections. Run against a quiescent table, a database snapshot/read replica, or accept best-effort snapshot consistency.
 - On recovery, a bounded input split can be read again. A downstream append sink must tolerate duplicates; an idempotent/upsert sink should use a stable primary key.
+
+### Composite Keyset and OceanBase Partition Awareness
+
+Opt into two-column keyset scans with the following options. The original singular-column and fixed-range execution paths are retained.
+
+```sql
+'scan.partition.strategy' = 'dynamic-keyset',
+'scan.partition.columns' = 'id,sales_order_id',
+'scan.partition.aware' = 'oceanbase',
+'scan.partition.chunk-size' = '8096'
+```
+
+Omit `scan.partition.aware` (default `none`) to discover composite ranges across the logical table. Set it to `oceanbase` to enumerate `information_schema.PARTITIONS` and run each query with an explicit `PARTITION(pN)` scope. Awareness also accepts `scan.partition.column` for a single key. Two-level partitioning is rejected. Use an unqualified, unquoted `table-name` and select the database in the JDBC URL; invalid names fail validation on the new path.
+
+Both keys must be physical, distinct and NOT NULL. Integers, DECIMAL, CHAR, VARCHAR, DATE, TIME and TIMESTAMP without time zone are accepted; floating-point, binary and complex keys are rejected. MySQL `BIGINT UNSIGNED` maps to Flink `DECIMAL(20,0)`. Non-unique tuples are allowed without a declared Flink primary key. The database decides lexicographic order and strict progress using its collation; an equal candidate triggers a next-distinct query. An entire duplicate group stays in one split and can exceed chunk size.
+
+Accepted filter predicates participate in every discovery and data query. Unpushed filters run in Flink and cannot reduce boundary discovery work. A pushed global LIMIT retains the single-query fallback and skips physical partition enumeration.
+
+OceanBase 3.1+ MySQL mode is the release target, pending acceptance on the baseline and actual deployed versions. `jdbc:mysql:` can be used with MySQL Connector/J; `jdbc:oceanbase:` requires the OceanBase connector module/driver and MySQL compatibility mode. This new path does not inspect or create indexes. Before production use, validate first-key, boundary, next-distinct and bounded/unbounded data queries with actual filters using EXPLAIN and load tests. Prefer an index matching key order with full string columns, not string prefix indexes. Explicit partition scope does not by itself guarantee efficient index range access.
+
+Discovery is serial, uses reusable statements within each partition, and shares one total timeout and split limit across all partitions. Logs report partition start/completion, query attempts, next-distinct fallbacks, retries, reconnects and elapsed time; progress checkpoints occur after 1,000 additional splits or 30 seconds at query/split checkpoints (not as a background heartbeat). Failure summaries include the failure class. Query retries include SQLState and vendor error code without boundary values or query parameters. Query cancellation remains driver-dependent.
+
+The physical partition list is fixed for that discovery run; freeze partition DDL until all reads finish. Splits and their SQL are eagerly materialized, so assess planning memory at production scale. Parallel JDBC reads have no global consistent snapshot. Discovery reconnects retry the current cursor; data-read failures use Flink recovery and may repeat a complete split. TiDB is not a formal first-release target. Real database EXPLAIN, performance and restart acceptance remain required in addition to local tests.
 
 ### Lookup Cache
 

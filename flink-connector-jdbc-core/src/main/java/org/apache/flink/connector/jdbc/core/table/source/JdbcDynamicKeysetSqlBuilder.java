@@ -35,6 +35,13 @@ final class JdbcDynamicKeysetSqlBuilder implements Serializable {
 
     JdbcDynamicKeysetSqlBuilder(
             JdbcDialect dialect, String tableName, List<String> columns, List<String> predicates) {
+        if (tableName.trim().isEmpty()
+                || tableName.contains(".")
+                || tableName.contains("`")
+                || tableName.contains("\"")) {
+            throw new IllegalArgumentException(
+                    "Keyset scans require an unqualified, unquoted table-name; select the database in the JDBC URL.");
+        }
         this.table = dialect.quoteIdentifier(tableName);
         this.keys = columns.stream().map(dialect::quoteIdentifier).collect(Collectors.toList());
         this.filters =

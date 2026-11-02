@@ -159,6 +159,17 @@ public class JdbcDynamicTableFactory implements DynamicTableSourceFactory, Dynam
                                 .collect(Collectors.toList())
                         : java.util.Collections.singletonList(config.get(SCAN_PARTITION_COLUMN));
         if (config.getOptional(SCAN_PARTITION_COLUMNS).isPresent()
+                || "oceanbase".equals(config.get(SCAN_PARTITION_AWARE))) {
+            String table = config.get(TABLE_NAME);
+            if (table.trim().isEmpty()
+                    || table.contains(".")
+                    || table.contains("`")
+                    || table.contains("\"")) {
+                throw new IllegalArgumentException(
+                        "Keyset scans require an unqualified, unquoted table-name; select the database in the JDBC URL.");
+            }
+        }
+        if (config.getOptional(SCAN_PARTITION_COLUMNS).isPresent()
                 && (columns.size() != 2
                         || columns.contains("")
                         || new HashSet<>(columns).size() != 2)) {

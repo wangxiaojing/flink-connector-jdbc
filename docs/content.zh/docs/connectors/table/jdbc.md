@@ -183,6 +183,20 @@ ON myTopic.key = MyUserTable.id;
       <td>用于将输入进行分区的列名。请参阅下面的<a href="#分区扫描">分区扫描</a>部分了解更多详情。</td>
     </tr>
     <tr>
+      <td><h5>scan.partition.columns</h5></td>
+      <td>可选</td>
+      <td style="word-wrap: break-word;">(none)</td>
+      <td>String</td>
+      <td>dynamic-keyset 的两个有序、不同、NOT NULL 物理分片字段，例如 <code>id,sales_order_id</code>。必须恰好两个，与 <code>scan.partition.column</code> 互斥。</td>
+    </tr>
+    <tr>
+      <td><h5>scan.partition.aware</h5></td>
+      <td>可选</td>
+      <td style="word-wrap: break-word;">none</td>
+      <td>String</td>
+      <td>物理分区感知模式：<code>none</code> 或 <code>oceanbase</code>，仅用于 dynamic-keyset。OceanBase 模式先枚举单级物理分区，再在每个分区内探查和读取；可搭配单字段或双字段。</td>
+    </tr>
+    <tr>
       <td><h5>scan.partition.num</h5></td>
       <td>可选</td>
       <td style="word-wrap: break-word;">(none)</td>
@@ -412,7 +426,7 @@ ON myTopic.key = MyUserTable.id;
 
 为了在并行 `Source` task 实例中加速读取数据，Flink 为 JDBC table 提供了分区扫描的特性。
 
-如果下述分区扫描参数中的任一项被指定，则下述所有的分区扫描参数必须都被指定。这些参数描述了在多个 task 并行读取数据时如何对表进行分区。
+在默认 `fixed-range` 策略下，如果下述分区扫描参数中的任一项被指定，则下述所有的分区扫描参数必须都被指定。这些参数描述了在多个 task 并行读取数据时如何对表进行分区。
 `scan.partition.column` 必须是相关表中的数字、日期或时间戳列。注意，`scan.partition.lower-bound` 和 `scan.partition.upper-bound` 用于决定分区的起始位置和过滤表中的数据。如果是批处理作业，也可以在提交 flink 作业之前获取最大值和最小值。
 
 - `scan.partition.column`：输入用于进行分区的列名。
@@ -446,7 +460,7 @@ CREATE TABLE orders_snapshot (
 
 要求与限制：
 
-- 当前只支持 MySQL 方言。
+- 原单字段且未开启物理分区感知的路径仍只支持 MySQL 方言。
 - Flink DDL 中的分片列必须声明为 `NOT NULL`，物理表中也不能存在空键；空键不属于任何生成的范围。
 - 分片列应稳定、可排序并建立索引，推荐使用主键或唯一键。没有合适索引时，重复的边界查询可能反复扫描和排序表。
 - `scan.partition.chunk-size` 控制边界探查的目标行数，不直接等于 Flink 并行度。最终发现的范围数决定输入分片数；大量重复键可能使单个分片超过目标行数。
@@ -458,6 +472,29 @@ CREATE TABLE orders_snapshot (
 - `scan.partition.max-splits` 限制规划阶段保存在内存中的分片数量。触发限制时应优先增大 chunk size；直接提高上限也会增加 JobManager 内存和调度压力。
 - 并发插入、更新或删除可能使记录跨越已经发现的边界。本实现无法在多个 JDBC 连接之间建立全局一致的 repeatable-read 快照。应在静默窗口执行、读取数据库快照/只读副本，或接受尽力而为的快照一致性。
 - 故障恢复时，有界分片可能被重新读取。下游 append sink 需要容忍重复；幂等/upsert sink 应使用稳定主键。
+
+### 双字段 Keyset 与 OceanBase 分区感知
+
+以下配置显式启用新扫描路径，原单字段与 fixed-range 执行路径保持原行为：
+
+```sql
+'scan.partition.strategy' = 'dynamic-keyset',
+'scan.partition.columns' = 'id,sales_order_id',
+'scan.partition.aware' = 'oceanbase',
+'scan.partition.chunk-size' = '8096'
+```
+
+省略 `aware`（默认 `none`）时在整个逻辑表上探查联合范围。设置 `oceanbase` 后读取 `information_schema.PARTITIONS`，每条探查和数据 SQL 显式使用 `PARTITION(pN)`。该模式也可配合单字段 `scan.partition.column`。第一版拒绝二级分区。新路径的 `table-name` 必须是不带库名前缀、未加引号的表名，数据库由 JDBC URL 指定；不符合时提前报错。
+
+两个分片字段必须是不同的非空物理字段。支持整数、DECIMAL、CHAR、VARCHAR、DATE、TIME、无时区 TIMESTAMP；拒绝浮点、二进制和复杂类型。MySQL `BIGINT UNSIGNED` 在 Flink 中映射为 `DECIMAL(20,0)`。允许非唯一元组，不强制声明 Flink 主键。数据库通过自己的 Collation 决定字典序和边界严格前进，候选元组等值时查询下一不同元组。相同元组始终落在一个 Split 内，因此单个重复值组可能超过 chunk size。
+
+已接受的过滤条件参与所有探查和数据查询；未下推条件仍由 Flink 过滤，不能减少边界探查工作量。全局 LIMIT 下推时沿用单查询降级，不枚举物理分区。
+
+OceanBase 3.1+ MySQL 模式为正式支持验收目标，仍须在最低基线和实际部署版本完成验收。`jdbc:mysql:` 使用 MySQL Connector/J；`jdbc:oceanbase:` 需要 OceanBase 模块及驱动，并使用 MySQL 兼容模式。连接器不自动检查或创建索引。上线前对首键、边界、下一不同元组、有界/无界数据查询加上真实 Filter 执行 EXPLAIN 和负载测试，优先利用与分片顺序一致、覆盖完整字符串字段的索引；前缀索引不能作为验收依据。指定单个分区不等于保证高效索引范围扫描。
+
+探查串行执行，分区内复用 Statement；总超时和最大 Split 数覆盖全部分区。日志包含分区开始/完成、查询尝试数、next-distinct 次数、重试/重连次数及耗时。每新增 1000 个 Split 或经过 30 秒，在查询/分片检查点输出进度（不是后台心跳）。失败汇总记录异常类型，重试记录 SQLState 和数据库错误码，不输出游标值和查询参数。运行中 SQL 取消仍取决于驱动。
+
+一次探查固化物理分区列表；整个探查和读取期间应冻结分区 DDL。Split 及查询 SQL 一次性物化，需要按生产规模评估规划内存。多连接扫描不提供全局一致快照；探查断线后重试当前游标，数据读取失败则依赖 Flink 恢复，可能重读整个 Split。TiDB 暂不列入第一版正式支持范围。本地自动化测试不能代替真实数据库执行计划、性能和作业重启验收。
 
 <a name="lookup-cache"></a>
 

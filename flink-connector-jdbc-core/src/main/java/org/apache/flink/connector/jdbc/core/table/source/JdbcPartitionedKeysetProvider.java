@@ -96,12 +96,39 @@ final class JdbcPartitionedKeysetProvider implements JdbcParameterValuesProvider
     }
 
     InputSplit[] discover(Session session) throws SQLException, ClassNotFoundException {
+        try {
+            InputSplit[] result = discoverSplits(session);
+            session.logSummary("completed", null);
+            return result;
+        } catch (SQLException | ClassNotFoundException | RuntimeException failure) {
+            session.logSummary("failed", failure);
+            throw failure;
+        }
+    }
+
+    private InputSplit[] discoverSplits(Session session)
+            throws SQLException, ClassNotFoundException {
+        LOG.info(
+                "Starting JDBC keyset discovery: table={}, columns={}, aware={}, chunkSize={}, maxSplits={}.",
+                connectionOptions.getTableName(),
+                options.getPartitionColumnNames(),
+                options.getPartitionAware(),
+                options.getPartitionChunkSize().get(),
+                options.getPartitionMaxSplits());
         List<String> partitions =
                 "oceanbase".equals(options.getPartitionAware())
                         ? discoverPartitions(session)
                         : Collections.singletonList(null);
         List<JdbcKeysetInputSplit> discovered = new ArrayList<>();
+        session.partitionCount = partitions.size();
         for (String partition : partitions) {
+            session.partitionIndex++;
+            session.partition = partition;
+            long partitionStarted = System.nanoTime();
+            int initialSplits = discovered.size();
+            long initialQueries = session.queryCount;
+            long initialFallbacks = session.fallbackCount;
+            session.logProgress("partition-start");
             Serializable[] start = session.query(sql.first(partition), filters, this::readKey);
             while (start != null) {
                 Serializable[] cursor = start;
@@ -118,6 +145,13 @@ final class JdbcPartitionedKeysetProvider implements JdbcParameterValuesProvider
                                 });
                 Serializable[] end = candidate == null ? null : candidate.values;
                 if (candidate != null && !candidate.advanced) {
+                    session.fallbackCount++;
+                    if (session.fallbackCount == initialFallbacks + 1) {
+                        LOG.warn(
+                                "JDBC keyset duplicate tuple group exceeds chunkSize={} in partition={}; keeping the group in one split.",
+                                options.getPartitionChunkSize().get(),
+                                partition);
+                    }
                     end =
                             session.query(
                                     sql.nextDistinct(partition),
@@ -138,12 +172,23 @@ final class JdbcPartitionedKeysetProvider implements JdbcParameterValuesProvider
                                 sql.data(partition, projection),
                                 partition,
                                 sql.dataParameters(start, end, filters)));
+                session.splitCount = discovered.size();
+                session.maybeLogProgress();
                 if (end == null) {
                     break;
                 }
                 start = end;
             }
             session.closeStatements();
+            LOG.info(
+                    "Finished JDBC keyset partition: partition={}, position={}/{}, splits={}, queries={}, nextDistinct={}, elapsedMs={}.",
+                    partition,
+                    session.partitionIndex,
+                    session.partitionCount,
+                    discovered.size() - initialSplits,
+                    session.queryCount - initialQueries,
+                    session.fallbackCount - initialFallbacks,
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - partitionStarted));
         }
         InputSplit[] result = new InputSplit[discovered.size()];
         for (int i = 0; i < result.length; i++) {
@@ -192,19 +237,11 @@ final class JdbcPartitionedKeysetProvider implements JdbcParameterValuesProvider
                     "scan.partition.aware=oceanbase requires OceanBase 3.1+ MySQL mode; version="
                             + version);
         }
-        String[] names = connectionOptions.getTableName().split("\\.", -1);
-        if (names.length > 2) {
-            throw new SQLException("OceanBase aware mode requires table or database.table.");
-        }
-        String table = names[names.length - 1].replace("`", "");
-        String schema = names.length == 2 ? names[0].replace("`", "") : null;
         String query =
                 "SELECT PARTITION_NAME, SUBPARTITION_NAME FROM information_schema.PARTITIONS"
-                        + " WHERE TABLE_SCHEMA = "
-                        + (schema == null ? "DATABASE()" : "?")
+                        + " WHERE TABLE_SCHEMA = DATABASE()"
                         + " AND TABLE_NAME = ? ORDER BY PARTITION_ORDINAL_POSITION, SUBPARTITION_ORDINAL_POSITION";
-        Serializable[] params =
-                schema == null ? new Serializable[] {table} : new Serializable[] {schema, table};
+        Serializable[] params = new Serializable[] {connectionOptions.getTableName()};
         return session.query(
                 query,
                 params,
@@ -265,9 +302,59 @@ final class JdbcPartitionedKeysetProvider implements JdbcParameterValuesProvider
         private final JdbcConnectionProvider provider;
         private final long started = System.nanoTime();
         private final Map<String, PreparedStatement> statements = new HashMap<>();
+        private long queryCount;
+        private long retryCount;
+        private long reconnectCount;
+        private long fallbackCount;
+        private int splitCount;
+        private int partitionCount;
+        private int partitionIndex;
+        private String partition;
+        private long lastProgress = started;
+        private int lastProgressSplits;
 
         Session(JdbcConnectionProvider provider) {
             this.provider = provider;
+        }
+
+        private void maybeLogProgress() {
+            if (splitCount - lastProgressSplits >= 1000
+                    || System.nanoTime() - lastProgress >= TimeUnit.SECONDS.toNanos(30)) {
+                logProgress("progress");
+            }
+        }
+
+        private void logProgress(String phase) {
+            LOG.info(
+                    "JDBC keyset discovery {}: table={}, partition={}, position={}/{}, splits={}, queries={}, nextDistinct={}, retries={}, reconnects={}, elapsedMs={}.",
+                    phase,
+                    connectionOptions.getTableName(),
+                    partition,
+                    partitionIndex,
+                    partitionCount,
+                    splitCount,
+                    queryCount,
+                    fallbackCount,
+                    retryCount,
+                    reconnectCount,
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+            lastProgress = System.nanoTime();
+            lastProgressSplits = splitCount;
+        }
+
+        private void logSummary(String status, Throwable failure) {
+            LOG.info(
+                    "JDBC keyset discovery summary: status={}, table={}, partition={}, splits={}, queries={}, nextDistinct={}, retries={}, reconnects={}, elapsedMs={}, failureType={}.",
+                    status,
+                    connectionOptions.getTableName(),
+                    partition,
+                    splitCount,
+                    queryCount,
+                    fallbackCount,
+                    retryCount,
+                    reconnectCount,
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started),
+                    failure == null ? "none" : failure.getClass().getSimpleName());
         }
 
         private long remaining() throws SQLTimeoutException {
@@ -315,6 +402,8 @@ final class JdbcPartitionedKeysetProvider implements JdbcParameterValuesProvider
                                                                     ? 0
                                                                     : 1))));
                     T result;
+                    queryCount++;
+                    maybeLogProgress();
                     try (ResultSet rs = statement.executeQuery()) {
                         result = reader.read(rs);
                     }
@@ -327,14 +416,19 @@ final class JdbcPartitionedKeysetProvider implements JdbcParameterValuesProvider
                         throw e;
                     }
                     if (reconnect) {
+                        reconnectCount++;
                         closeStatements();
                         provider.closeConnection();
                     }
+                    retryCount++;
                     LOG.warn(
-                            "JDBC keyset discovery retry {}/{}; reconnect={}.",
+                            "JDBC keyset discovery retry {}/{}; reconnect={}, partition={}, sqlState={}, errorCode={}.",
                             attempt + 1,
                             options.getPartitionDiscoveryMaxRetries(),
-                            reconnect);
+                            reconnect,
+                            partition,
+                            e.getSQLState(),
+                            e.getErrorCode());
                     long delay = options.getPartitionDiscoveryRetryBackoff().toNanos();
                     if (delay >= remaining()) {
                         throw new SQLTimeoutException(

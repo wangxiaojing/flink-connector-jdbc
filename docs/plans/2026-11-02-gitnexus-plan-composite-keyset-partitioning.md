@@ -12,6 +12,7 @@ Acceptance criteria:
 
 - Existing `scan.partition.column='id'` jobs keep their current behavior and parameter layout.
 - A new ordered multi-column configuration produces exhaustive, non-overlapping `[lower, upper)` tuple ranges.
+- Composite configuration is fixed at exactly two columns; single-column jobs continue using `scan.partition.column`.
 - Sparse values in any key component do not create empty numeric-distance partitions.
 - Every configured column is schema-validated as present and `NOT NULL`.
 - Discovery predicates and data predicates use the same database lexicographic ordering.
@@ -88,6 +89,7 @@ Performance observations:
 
 1. **`JdbcConnectorOptions` — add `SCAN_PARTITION_COLUMNS`.**
    - Add `scan.partition.columns` as a comma-separated ordered field-name string, documented with `tenant_id,order_id`.
+   - Require exactly two names in `scan.partition.columns`; reject fewer or more during factory validation.
    - Keep `scan.partition.column` unchanged for fixed-range and backward-compatible one-column dynamic jobs.
    - Do not silently merge singular and plural options.
 
@@ -101,9 +103,14 @@ Performance observations:
    - Add `resolvePartitionColumns(config, strategy)` as the single option-resolution path.
    - Dynamic mode accepts exactly one of singular or plural; fixed-range rejects plural.
    - Trim plural values and reject empty entries, duplicate names, and an empty list.
+   - Require exactly two fields for the plural option.
    - Validate every name against the physical schema and reject every nullable field with a column-specific message.
    - Preserve the existing MySQL dialect restriction and all chunk/retry/timeout validation.
-   - Do not hard-require a declared Flink primary key: existing dynamic jobs permit non-unique columns. Document that exact PK/UNIQUE order is the production recommendation.
+   - Allow non-unique tuples by default and do not require the configured fields to equal a declared Flink primary key: existing dynamic jobs permit non-unique columns. Document that exact PK/UNIQUE order is the production recommendation.
+   - When `end == start`, require the next-distinct query to advance to the first tuple strictly greater than the cursor. All rows sharing a tuple remain in one `[lower, upper)` split.
+   - Treat chunk size as a target rather than a hard maximum. A large duplicate group may create an oversized split, and a table with one tuple value may degrade to one split.
+   - Formally support `CHAR`/`VARCHAR`, but determine strict progress and equality with database collation semantics. Never use Java `String.compareTo()` or tuple `Comparable` to define database order.
+   - Do not add strict PK validation in the first release. A future opt-in setting such as `scan.partition.require-primary-key=true` may require an exact ordered Flink DDL PK match, but physical database index validation remains a separate capability because `PRIMARY KEY ... NOT ENFORCED` is metadata only.
 
 ### 6.2 Shared tuple SQL and parameter layout
 
@@ -134,6 +141,7 @@ Performance observations:
    - Preserve duplicate-tuple fallback: if offset boundary equals the cursor, query the next strictly greater tuple; throw a defensive non-progress error if it still does not advance.
    - Flatten data parameters as `[lower components, upper-first sentinel, upper components, filter parameters]`. For one column this remains `[start,end,end,filters...]`.
    - Preserve maximum-split enforcement, progress logging, reusable statements, transient classification, reconnect, backoff, and total/query timeouts.
+   - Preserve fail-fast behavior when `scan.partition.max-splits` is reached; do not silently merge the remaining tail range.
    - Include ordered key names in equality/hash semantics and diagnostic logs.
 
 7. **`JdbcDynamicTableSource` — consume the shared builder.**
@@ -151,11 +159,14 @@ Performance observations:
 9. Update English and Chinese JDBC docs with:
    - single-column compatibility and plural configuration examples;
    - exact ordered composite `PRIMARY KEY`/`UNIQUE NOT NULL` index recommendation;
+   - string keys require full-column composite indexes; prefix indexes do not satisfy the formal support contract;
+   - `CHAR`/`VARCHAR` equality, ordering, and strict progress are evaluated by the database collation;
+   - non-unique tuples are accepted by default and do not have to equal the Flink DDL primary key;
    - all key columns must be non-null and use the same order/collation across discovery and scans;
    - `WHERE` filters participate in both boundary and data queries;
    - chunk size is a target, not a hard maximum for non-unique tuples;
    - no cross-connection snapshot, no protection from concurrent key updates/inserts behind the cursor, and split retries can repeat rows;
-   - MySQL is supported by automated tests; TiDB and OceanBase MySQL mode require explicit compatibility and `EXPLAIN` validation before being advertised as supported.
+   - MySQL is covered by automated tests. OceanBase 3.1+ in MySQL mode is a formal support target, gated by correctness, `EXPLAIN`, timeout, and load validation on the 3.1 baseline and the deployed version. TiDB requires an explicit version decision and validation before being advertised as supported.
 
 Recommended SQL DDL:
 
@@ -178,12 +189,12 @@ PRIMARY KEY (tenant_id, order_id)
 ## 7. Implementation Sequence
 
 1. Add plural option resolution and ordered-list storage, retaining singular builder/getter compatibility; land factory unit tests with this step.
-2. Add `JdbcKeyTuple` and `JdbcDynamicKeysetSqlBuilder` with focused SQL/placeholder-layout tests for one, two, and three columns.
+2. Add `JdbcKeyTuple` and `JdbcDynamicKeysetSqlBuilder` with focused one/two-column SQL, database-level strict-progress, and placeholder-layout tests.
 3. Refactor provider query extraction/binding from scalar to tuple while keeping single-column tests byte-for-byte equivalent in expected parameter matrices.
 4. Add composite provider tests for sparse keys, filters, mixed types, duplicate tuples, empty/tail chunks, max splits, transient retry, and reconnect-at-current-tuple.
 5. Wire the ordered list and shared SQL builder into `JdbcDynamicTableSource`; leave fixed-range and limit fallback untouched.
 6. Add MySQL Testcontainers end-to-end coverage with a true composite primary key and verify every row appears exactly once.
-7. Add `EXPLAIN` assertions/manual acceptance evidence for MySQL and run staging probes against TiDB/OceanBase before enabling their support claim.
+7. Add `EXPLAIN` assertions/manual acceptance evidence for MySQL. For OceanBase MySQL mode, test at least the 3.1 baseline and the deployed version for correctness, plans, timeouts, and load. Keep TiDB as compatibility probing until its formal version range is decided.
 8. Update bilingual documentation and configuration tables after behavior and syntax are fixed.
 9. Run formatting, focused core tests, MySQL tests, and the affected module build; review the final diff to ensure the existing BigInteger changes remain intact.
 
@@ -195,6 +206,7 @@ PRIMARY KEY (tenant_id, order_id)
 
 - singular dynamic column still creates the same source;
 - plural two-column option creates a source;
+- plural configurations with fewer or more than two fields are rejected;
 - singular plus plural is rejected;
 - plural with empty/duplicate/missing/nullable fields is rejected;
 - plural is rejected for fixed-range;
@@ -203,7 +215,8 @@ PRIMARY KEY (tenant_id, order_id)
 New `JdbcDynamicKeysetSqlBuilderTest`:
 
 - one-column SQL and parameter order match current behavior;
-- two/three-column first/boundary/distinct/data SQL quote every identifier;
+- two-column first/boundary/distinct/data SQL quotes every identifier;
+- strict progress is decided in SQL/database semantics, not by Java string or tuple comparison;
 - lower, bounded-upper, unbounded-upper, and filter parameter orders match placeholders;
 - table/column identifiers are never concatenated unquoted.
 
@@ -246,7 +259,7 @@ The first existing focused baseline command was executed successfully during pla
 ## 9. Risk and Impact Analysis
 
 - **Range correctness — high:** tuple comparison and `ORDER BY` must use identical ordered columns and database collation. Centralize them in one builder and assert placeholder order.
-- **Optimizer behavior — high:** MySQL-compatible syntax does not guarantee identical access plans. Gate TiDB/OceanBase support on actual `EXPLAIN` and load testing.
+- **Optimizer behavior — high:** MySQL-compatible syntax does not guarantee identical access plans. OceanBase 3.1+ is a formal target, so versioned `EXPLAIN` and load testing are release gates; TiDB remains separately gated on validation.
 - **Memory — medium:** all split parameter rows are materialized before execution. Row-constructor predicates keep each row at `2N+1+filterParams`; very large `max-splits` and wide keys still increase JobManager/client memory.
 - **Database load — medium:** discovery reads roughly one composite-index pass plus the data scan; missing/misordered indexes can turn every boundary query into sort/scan pressure.
 - **Concurrent writes — high but pre-existing:** JDBC parallel reads do not provide one global snapshot. Inserts/updates/deletes during discovery/scan can be missed, repeated, or observed inconsistently.
@@ -292,6 +305,7 @@ implementation_context:
   acceptance_criteria:
     - "Existing scan.partition.column jobs retain current SQL/parameter behavior."
     - "Composite ranges are exhaustive, non-overlapping and ordered by database tuple semantics."
+    - "scan.partition.columns accepts exactly two fields."
     - "Filters participate in discovery and scan queries."
     - "Every key is present and NOT NULL; MySQL end-to-end tests pass."
   evidence_provenance:
@@ -348,7 +362,7 @@ implementation_context:
     - {file: "flink-connector-jdbc-core/src/main/java/org/apache/flink/connector/jdbc/core/table/source/JdbcDynamicKeysetParametersProvider.java", symbols: ["discoverParameterValues", "DiscoveryQueryExecutor"], intended_change: "Discover composite tuple boundaries"}
     - {file: "flink-connector-jdbc-core/src/main/java/org/apache/flink/connector/jdbc/core/table/source/JdbcDynamicTableSource.java", symbols: ["getScanRuntimeProvider"], intended_change: "Use shared composite range SQL"}
   tests:
-    - {file: "flink-connector-jdbc-core/src/test/java/org/apache/flink/connector/jdbc/core/table/source/JdbcDynamicKeysetSqlBuilderTest.java", scenarios: ["one-column compatibility", "2/3-column SQL", "bounded/unbounded parameter layout"]}
+    - {file: "flink-connector-jdbc-core/src/test/java/org/apache/flink/connector/jdbc/core/table/source/JdbcDynamicKeysetSqlBuilderTest.java", scenarios: ["one-column compatibility", "two-column SQL", "database-level strict progress", "bounded/unbounded parameter layout"]}
     - {file: "flink-connector-jdbc-core/src/test/java/org/apache/flink/connector/jdbc/core/table/source/JdbcDynamicKeysetParametersProviderTest.java", scenarios: ["sparse tuples", "filters", "duplicate tuples", "retry/reconnect", "tail and empty"]}
     - {file: "flink-connector-jdbc-core/src/test/java/org/apache/flink/connector/jdbc/core/table/JdbcDynamicTableFactoryTest.java", scenarios: ["option exclusivity", "empty/duplicate/missing/nullable keys", "fixed-range rejection"]}
     - {file: "flink-connector-jdbc-mysql/src/test/java/org/apache/flink/connector/jdbc/mysql/table/MySqlDynamicTableSourceITCase.java", scenarios: ["true composite PK end-to-end", "parallel filtered scan", "EXPLAIN composite-index usage"]}
@@ -363,10 +377,11 @@ implementation_context:
     - "Parallel JDBC scans are not a global consistent snapshot and split retries can duplicate rows."
   assumptions:
     - "Verify MySQL row-constructor range access with Testcontainers EXPLAIN before implementation completion."
-    - "Verify TiDB and OceanBase MySQL mode syntax and EXPLAIN on target versions before advertising support."
+    - "Treat OceanBase 3.1+ MySQL mode as formally supported only after the 3.1 baseline and deployed version pass correctness, EXPLAIN, timeout, and load validation."
+    - "Verify TiDB MySQL mode syntax and EXPLAIN on the selected target versions before advertising support."
     - "Recheck the two dirty BigInteger files and preserve their worktree changes before editing overlapping binding code."
   open_questions:
-    - "Which exact TiDB and OceanBase versions must become supported targets rather than validated deployments?"
+    - "Which exact TiDB versions must become supported targets rather than validated deployments?"
     - "Should a future option select expanded lexicographic predicates if a compatible engine cannot optimize row constructors?"
   avoid:
     - "Do not repeat full repository discovery."
@@ -382,15 +397,27 @@ implementation_context:
 ### Assumptions to verify during implementation
 
 1. [assumed] Target MySQL versions optimize the full-prefix row-constructor range predicates with the intended composite index; verify via Testcontainers `EXPLAIN`.
-2. [assumed] Target TiDB and OceanBase MySQL-mode versions implement compatible row comparison and parameter typing; verify against the actual deployed versions before support is documented.
-3. [assumed] Composite-key fields returned by supported drivers map to scalar Java classes already handled by `JdbcRowDataInputFormat`; add focused binders only when a real unsupported class is observed.
-4. [assumed] Creating all splits eagerly remains acceptable for the expected `max-splits`; record heap usage for wide keys during load testing.
+2. [assumed] OceanBase 3.1+ MySQL mode implements compatible row comparison, ordering, parameter typing, and query-timeout semantics; verify the 3.1 baseline and actual deployed version.
+3. [assumed] Target TiDB MySQL-mode versions implement compatible row comparison and parameter typing; verify once the formal range is selected.
+4. [assumed] Composite-key fields returned by supported drivers map to scalar Java classes already handled by `JdbcRowDataInputFormat`; add focused binders only when a real unsupported class is observed.
+5. [assumed] Creating all splits eagerly remains acceptable for the expected `max-splits`; record heap usage for wide keys during load testing.
 
-### Open questions
+### Accepted decisions
 
-1. Exact TiDB/OceanBase production versions and whether they are formal support targets or best-effort compatible deployments.
-2. Whether operational policy should require configured fields to exactly equal a declared Flink primary key, or continue allowing a documented non-unique tuple with possible oversized chunks.
-3. Whether a later release should add an expanded-predicate renderer option; defer unless `EXPLAIN` demonstrates a real target-engine need.
+1. Non-unique composite tuples are allowed by default; configured fields do not have to equal the Flink DDL primary key.
+2. The next-distinct fallback guarantees boundary progress, and rows sharing the same tuple must not be split across two splits.
+3. Chunk size is a target for non-unique tuples, not a hard maximum; extreme duplicate groups may produce an oversized split or a single split.
+4. The first release does not validate the physical database PK/unique index and does not add strict PK mode. Any future strict mode must be opt-in to preserve compatibility.
+5. OceanBase 3.1 and later in MySQL mode is a formal support target; non-MySQL compatibility modes are out of scope.
+6. Composite configuration is fixed at exactly two fields. `CHAR`/`VARCHAR` is formally supported, with all ordering and progress decisions delegated to database collation semantics.
+7. Reaching `scan.partition.max-splits` fails the job; the implementation does not merge the remaining tail range.
+8. Formal support requires a full-column composite index; a string prefix index does not satisfy the release gate.
+9. TiDB is not a formal first-release target; add it only after selecting exact versions and completing equivalent validation.
+
+### Later-release questions (non-blocking)
+
+1. Exact TiDB production versions and whether they are formal support targets or best-effort compatible deployments.
+2. Whether a later release should add an expanded-predicate renderer option; defer unless `EXPLAIN` demonstrates a real target-engine need.
 
 ### Explicitly deferred
 
@@ -402,11 +429,14 @@ implementation_context:
 ## 13. Definition of Done
 
 - Both singular and plural dynamic-keyset configurations are documented and validated.
+- `scan.partition.columns` accepts exactly two fields and has failure coverage for fewer/more fields.
 - Single-column provider tests retain current expected parameter matrices.
 - Composite provider tests prove sparse, filtered, duplicate, empty, tail, retry, reconnect, timeout, and max-split behavior.
+- `CHAR`/`VARCHAR` coverage includes case-sensitive/insensitive collations, Unicode, empty strings, and `CHAR` trailing spaces without Java lexical ordering.
 - MySQL Testcontainers reads a sparse composite-primary-key table in parallel with exact-once row-set coverage at the source result level.
 - `EXPLAIN` confirms expected composite-index access for first, boundary, next-distinct, and data queries.
 - Core/MySQL focused tests, formatting, checkstyle, and affected module tests pass.
 - Current uncommitted BigInteger support remains present and tested.
 - English/Chinese docs clearly state index requirements and non-CDC consistency/retry limits.
-- TiDB/OceanBase are not labeled supported until their exact deployed versions pass syntax, correctness, `EXPLAIN`, timeout, and load validation.
+- OceanBase 3.1+ MySQL mode must pass syntax, correctness, `EXPLAIN`, timeout, and load validation on the 3.1 baseline and the deployed version; this evidence is a formal release gate.
+- TiDB is not labeled supported until its selected target versions pass equivalent validation.

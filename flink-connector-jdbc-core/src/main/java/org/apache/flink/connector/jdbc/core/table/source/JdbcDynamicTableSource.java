@@ -147,7 +147,21 @@ public class JdbcDynamicTableSource
                         new String[0]);
         final List<String> predicates = new ArrayList<String>();
 
-        if (readOptions.getPartitionColumnName().isPresent()) {
+        if (readOptions.getPartitionColumnNames().size() == 2
+                || "oceanbase".equals(readOptions.getPartitionAware())) {
+            if (limit >= 0) {
+                builder.setParametersProvider(
+                        new JdbcGenericParameterValuesProvider(replicatePushdownParamsForN(1)));
+            } else {
+                builder.setParametersProvider(
+                        new JdbcPartitionedKeysetProvider(
+                                options,
+                                readOptions,
+                                DataType.getFieldNames(physicalRowDataType),
+                                resolvedPredicates,
+                                pushdownParams));
+            }
+        } else if (readOptions.getPartitionColumnName().isPresent()) {
             String partitionColumn = readOptions.getPartitionColumnName().get();
             if (readOptions.getPartitionStrategy() == JdbcScanPartitionStrategy.DYNAMIC_KEYSET) {
                 if (limit >= 0) {

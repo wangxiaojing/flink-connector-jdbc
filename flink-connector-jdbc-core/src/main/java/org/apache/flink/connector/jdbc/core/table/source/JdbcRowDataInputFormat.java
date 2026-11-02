@@ -158,7 +158,21 @@ public class JdbcRowDataInputFormat extends RichInputFormat<RowData, InputSplit>
     public void open(InputSplit inputSplit) throws IOException {
         try {
             Object[] splitParameters = null;
-            if (inputSplit instanceof JdbcParameterValuesInputSplit) {
+            if (inputSplit instanceof JdbcKeysetInputSplit) {
+                JdbcKeysetInputSplit keyset = (JdbcKeysetInputSplit) inputSplit;
+                if (statement != null) {
+                    statement.close();
+                }
+                statement =
+                        connectionProvider
+                                .getOrEstablishConnection()
+                                .prepareStatement(
+                                        keyset.getQuery(), resultSetType, resultSetConcurrency);
+                if (fetchSize == Integer.MIN_VALUE || fetchSize > 0) {
+                    statement.setFetchSize(fetchSize);
+                }
+                splitParameters = keyset.getParameters();
+            } else if (inputSplit instanceof JdbcParameterValuesInputSplit) {
                 splitParameters = ((JdbcParameterValuesInputSplit) inputSplit).getParameterValues();
             } else if (inputSplit != null && parameterValues != null) {
                 splitParameters = parameterValues[inputSplit.getSplitNumber()];
@@ -221,6 +235,8 @@ public class JdbcRowDataInputFormat extends RichInputFormat<RowData, InputSplit>
             hasNext = resultSet.next();
         } catch (SQLException se) {
             throw new IllegalArgumentException("open() failed." + se.getMessage(), se);
+        } catch (ClassNotFoundException e) {
+            throw new IOException("JDBC driver not found.", e);
         }
     }
 
@@ -288,6 +304,9 @@ public class JdbcRowDataInputFormat extends RichInputFormat<RowData, InputSplit>
 
     @Override
     public InputSplit[] createInputSplits(int minNumSplits) throws IOException {
+        if (parameterValuesProvider instanceof JdbcPartitionedKeysetProvider) {
+            return ((JdbcPartitionedKeysetProvider) parameterValuesProvider).createInputSplits();
+        }
         Object[][] splitParameterValues = parameterValues;
         if (splitParameterValues == null && parameterValuesProvider != null) {
             splitParameterValues = parameterValuesProvider.getParameterValues();

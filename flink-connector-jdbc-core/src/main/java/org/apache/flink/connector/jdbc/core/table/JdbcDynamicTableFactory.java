@@ -48,6 +48,7 @@ import javax.annotation.Nullable;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -64,8 +65,10 @@ import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.MA
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.PASSWORD;
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_AUTO_COMMIT;
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_FETCH_SIZE;
+import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_AWARE;
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_CHUNK_SIZE;
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_COLUMN;
+import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_COLUMNS;
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_DISCOVERY_MAX_RETRIES;
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_DISCOVERY_QUERY_TIMEOUT;
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_DISCOVERY_RETRY_BACKOFF;
@@ -151,22 +154,60 @@ public class JdbcDynamicTableFactory implements DynamicTableSourceFactory, Dynam
             return;
         }
 
-        String partitionColumn = config.get(SCAN_PARTITION_COLUMN);
-        int fieldIndex = DataType.getFieldNames(physicalRowDataType).indexOf(partitionColumn);
-        if (fieldIndex < 0) {
+        List<String> columns =
+                config.getOptional(SCAN_PARTITION_COLUMNS).isPresent()
+                        ? Arrays.asList(config.get(SCAN_PARTITION_COLUMNS).split(",", -1)).stream()
+                                .map(String::trim)
+                                .collect(Collectors.toList())
+                        : java.util.Collections.singletonList(config.get(SCAN_PARTITION_COLUMN));
+        if (config.getOptional(SCAN_PARTITION_COLUMNS).isPresent()
+                && (columns.size() != 2
+                        || columns.contains("")
+                        || new HashSet<>(columns).size() != 2)) {
             throw new IllegalArgumentException(
-                    "Dynamic partition column '"
-                            + partitionColumn
-                            + "' does not exist in the physical table schema.");
+                    "scan.partition.columns requires exactly two distinct non-empty columns.");
         }
-        if (DataType.getFieldDataTypes(physicalRowDataType)
-                .get(fieldIndex)
-                .getLogicalType()
-                .isNullable()) {
-            throw new IllegalArgumentException(
-                    "Dynamic partition column '"
-                            + partitionColumn
-                            + "' must be declared NOT NULL.");
+        for (String partitionColumn : columns) {
+            int fieldIndex = DataType.getFieldNames(physicalRowDataType).indexOf(partitionColumn);
+            if (fieldIndex < 0) {
+                throw new IllegalArgumentException(
+                        "Dynamic partition column '"
+                                + partitionColumn
+                                + "' does not exist in the physical table schema.");
+            }
+            if (config.getOptional(SCAN_PARTITION_COLUMNS).isPresent()
+                    || "oceanbase".equals(config.get(SCAN_PARTITION_AWARE))) {
+                switch (DataType.getFieldDataTypes(physicalRowDataType)
+                        .get(fieldIndex)
+                        .getLogicalType()
+                        .getTypeRoot()) {
+                    case TINYINT:
+                    case SMALLINT:
+                    case INTEGER:
+                    case BIGINT:
+                    case DECIMAL:
+                    case CHAR:
+                    case VARCHAR:
+                    case DATE:
+                    case TIME_WITHOUT_TIME_ZONE:
+                    case TIMESTAMP_WITHOUT_TIME_ZONE:
+                        break;
+                    default:
+                        throw new IllegalArgumentException(
+                                "Unsupported keyset partition type for column '"
+                                        + partitionColumn
+                                        + "'.");
+                }
+            }
+            if (DataType.getFieldDataTypes(physicalRowDataType)
+                    .get(fieldIndex)
+                    .getLogicalType()
+                    .isNullable()) {
+                throw new IllegalArgumentException(
+                        "Dynamic partition column '"
+                                + partitionColumn
+                                + "' must be declared NOT NULL.");
+            }
         }
     }
 
@@ -202,13 +243,23 @@ public class JdbcDynamicTableFactory implements DynamicTableSourceFactory, Dynam
 
     private JdbcReadOptions getJdbcReadOptions(ReadableConfig readableConfig) {
         final Optional<String> partitionColumnName =
-                readableConfig.getOptional(SCAN_PARTITION_COLUMN);
+                readableConfig.getOptional(SCAN_PARTITION_COLUMN).isPresent()
+                        ? readableConfig.getOptional(SCAN_PARTITION_COLUMN)
+                        : readableConfig.getOptional(SCAN_PARTITION_COLUMNS);
         final JdbcScanPartitionStrategy partitionStrategy =
                 JdbcScanPartitionStrategy.fromOption(readableConfig.get(SCAN_PARTITION_STRATEGY));
         final JdbcReadOptions.Builder builder =
                 JdbcReadOptions.builder().setPartitionStrategy(partitionStrategy);
         if (partitionColumnName.isPresent()) {
-            builder.setPartitionColumnName(partitionColumnName.get());
+            if (readableConfig.getOptional(SCAN_PARTITION_COLUMNS).isPresent()) {
+                builder.setPartitionColumnNames(
+                        Arrays.stream(partitionColumnName.get().split(",", -1))
+                                .map(String::trim)
+                                .collect(Collectors.toList()));
+            } else {
+                builder.setPartitionColumnName(partitionColumnName.get());
+            }
+            builder.setPartitionAware(readableConfig.get(SCAN_PARTITION_AWARE));
             if (partitionStrategy == JdbcScanPartitionStrategy.DYNAMIC_KEYSET) {
                 builder.setPartitionChunkSize(readableConfig.get(SCAN_PARTITION_CHUNK_SIZE))
                         .setPartitionMaxSplits(readableConfig.get(SCAN_PARTITION_MAX_SPLITS))
@@ -298,6 +349,8 @@ public class JdbcDynamicTableFactory implements DynamicTableSourceFactory, Dynam
         optionalOptions.add(PASSWORD);
         optionalOptions.add(SCAN_PARTITION_STRATEGY);
         optionalOptions.add(SCAN_PARTITION_COLUMN);
+        optionalOptions.add(SCAN_PARTITION_COLUMNS);
+        optionalOptions.add(SCAN_PARTITION_AWARE);
         optionalOptions.add(SCAN_PARTITION_CHUNK_SIZE);
         optionalOptions.add(SCAN_PARTITION_MAX_SPLITS);
         optionalOptions.add(SCAN_PARTITION_DISCOVERY_MAX_RETRIES);
@@ -354,8 +407,24 @@ public class JdbcDynamicTableFactory implements DynamicTableSourceFactory, Dynam
 
         JdbcScanPartitionStrategy partitionStrategy =
                 JdbcScanPartitionStrategy.fromOption(config.get(SCAN_PARTITION_STRATEGY));
+        String aware = config.get(SCAN_PARTITION_AWARE);
+        if (!"none".equals(aware) && !"oceanbase".equals(aware)) {
+            throw new IllegalArgumentException("scan.partition.aware must be none or oceanbase.");
+        }
+        if (config.getOptional(SCAN_PARTITION_COLUMNS).isPresent()
+                && config.getOptional(SCAN_PARTITION_COLUMN).isPresent()) {
+            throw new IllegalArgumentException(
+                    "scan.partition.column and scan.partition.columns are mutually exclusive.");
+        }
+        if (partitionStrategy != JdbcScanPartitionStrategy.DYNAMIC_KEYSET
+                && (config.getOptional(SCAN_PARTITION_COLUMNS).isPresent()
+                        || !"none".equals(aware))) {
+            throw new IllegalArgumentException(
+                    "scan.partition.columns and scan.partition.aware require dynamic-keyset.");
+        }
         if (partitionStrategy == JdbcScanPartitionStrategy.DYNAMIC_KEYSET) {
-            if (!config.getOptional(SCAN_PARTITION_COLUMN).isPresent()
+            if ((!config.getOptional(SCAN_PARTITION_COLUMN).isPresent()
+                            && !config.getOptional(SCAN_PARTITION_COLUMNS).isPresent())
                     || !config.getOptional(SCAN_PARTITION_CHUNK_SIZE).isPresent()) {
                 throw new IllegalArgumentException(
                         "The dynamic-keyset strategy requires scan.partition.column and "
@@ -398,7 +467,13 @@ public class JdbcDynamicTableFactory implements DynamicTableSourceFactory, Dynam
             JdbcDialect dialect =
                     JdbcFactoryLoader.loadDialect(
                             jdbcUrl, classLoader, config.get(COMPATIBLE_MODE));
-            if (!"MySQL".equals(dialect.dialectName())) {
+            boolean optInOceanBase =
+                    "OceanBase".equals(dialect.dialectName())
+                            && (config.getOptional(SCAN_PARTITION_COLUMNS).isPresent()
+                                    || "oceanbase".equals(aware))
+                            && (config.get(COMPATIBLE_MODE) == null
+                                    || "mysql".equalsIgnoreCase(config.get(COMPATIBLE_MODE)));
+            if (!"MySQL".equals(dialect.dialectName()) && !optInOceanBase) {
                 throw new IllegalArgumentException(
                         "The dynamic-keyset strategy currently supports only MySQL.");
             }

@@ -29,6 +29,17 @@ import java.time.Duration;
 /** Options for the JDBC connector. */
 @PublicEvolving
 public class JdbcConnectorOptions {
+    public static final ConfigOption<String> SCAN_PARTITION_COLUMNS =
+            ConfigOptions.key("scan.partition.columns")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription("Exactly two ordered columns for dynamic-keyset scans.");
+
+    public static final ConfigOption<String> SCAN_PARTITION_AWARE =
+            ConfigOptions.key("scan.partition.aware")
+                    .stringType()
+                    .defaultValue("none")
+                    .withDescription("Physical partition awareness: none or oceanbase.");
 
     public static final ConfigOption<String> URL =
             ConfigOptions.key("url")

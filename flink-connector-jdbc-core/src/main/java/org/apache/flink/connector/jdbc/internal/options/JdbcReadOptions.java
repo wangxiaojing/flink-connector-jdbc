@@ -20,6 +20,9 @@ package org.apache.flink.connector.jdbc.internal.options;
 
 import java.io.Serializable;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -28,6 +31,8 @@ public class JdbcReadOptions implements Serializable {
 
     private final String query;
     private final String partitionColumnName;
+    private final List<String> partitionColumnNames;
+    private final String partitionAware;
     private final Long partitionLowerBound;
     private final Long partitionUpperBound;
     private final Integer numPartitions;
@@ -45,6 +50,8 @@ public class JdbcReadOptions implements Serializable {
     private JdbcReadOptions(
             String query,
             String partitionColumnName,
+            List<String> partitionColumnNames,
+            String partitionAware,
             Long partitionLowerBound,
             Long partitionUpperBound,
             Integer numPartitions,
@@ -59,6 +66,9 @@ public class JdbcReadOptions implements Serializable {
             boolean autoCommit) {
         this.query = query;
         this.partitionColumnName = partitionColumnName;
+        this.partitionColumnNames =
+                Collections.unmodifiableList(new ArrayList<>(partitionColumnNames));
+        this.partitionAware = partitionAware;
         this.partitionLowerBound = partitionLowerBound;
         this.partitionUpperBound = partitionUpperBound;
         this.numPartitions = numPartitions;
@@ -80,6 +90,14 @@ public class JdbcReadOptions implements Serializable {
 
     public Optional<String> getPartitionColumnName() {
         return Optional.ofNullable(partitionColumnName);
+    }
+
+    public List<String> getPartitionColumnNames() {
+        return partitionColumnNames;
+    }
+
+    public String getPartitionAware() {
+        return partitionAware;
     }
 
     public Optional<Long> getPartitionLowerBound() {
@@ -140,6 +158,8 @@ public class JdbcReadOptions implements Serializable {
             JdbcReadOptions options = (JdbcReadOptions) o;
             return Objects.equals(query, options.query)
                     && Objects.equals(partitionColumnName, options.partitionColumnName)
+                    && Objects.equals(partitionColumnNames, options.partitionColumnNames)
+                    && Objects.equals(partitionAware, options.partitionAware)
                     && Objects.equals(partitionLowerBound, options.partitionLowerBound)
                     && Objects.equals(partitionUpperBound, options.partitionUpperBound)
                     && Objects.equals(numPartitions, options.numPartitions)
@@ -164,6 +184,8 @@ public class JdbcReadOptions implements Serializable {
     public static class Builder {
         protected String query;
         protected String partitionColumnName;
+        protected List<String> partitionColumnNames = Collections.emptyList();
+        protected String partitionAware = "none";
         protected Long partitionLowerBound;
         protected Long partitionUpperBound;
         protected Integer numPartitions;
@@ -188,6 +210,17 @@ public class JdbcReadOptions implements Serializable {
         /** optional, name of the column used for partitioning the input. */
         public Builder setPartitionColumnName(String partitionColumnName) {
             this.partitionColumnName = partitionColumnName;
+            this.partitionColumnNames = Collections.singletonList(partitionColumnName);
+            return this;
+        }
+
+        public Builder setPartitionColumnNames(List<String> names) {
+            this.partitionColumnNames = new ArrayList<>(names);
+            return this;
+        }
+
+        public Builder setPartitionAware(String value) {
+            this.partitionAware = value;
             return this;
         }
 
@@ -266,6 +299,8 @@ public class JdbcReadOptions implements Serializable {
             return new JdbcReadOptions(
                     query,
                     partitionColumnName,
+                    partitionColumnNames,
+                    partitionAware,
                     partitionLowerBound,
                     partitionUpperBound,
                     numPartitions,

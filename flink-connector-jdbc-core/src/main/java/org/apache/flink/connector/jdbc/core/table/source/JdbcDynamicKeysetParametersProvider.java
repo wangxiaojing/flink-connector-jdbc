@@ -19,6 +19,7 @@
 package org.apache.flink.connector.jdbc.core.table.source;
 
 import org.apache.flink.connector.jdbc.core.database.dialect.JdbcDialect;
+import org.apache.flink.connector.jdbc.core.datastream.source.split.JdbcSourceSplit;
 import org.apache.flink.connector.jdbc.datasource.connections.JdbcConnectionProvider;
 import org.apache.flink.connector.jdbc.datasource.connections.SimpleJdbcConnectionProvider;
 import org.apache.flink.connector.jdbc.internal.options.InternalJdbcConnectionOptions;
@@ -150,6 +151,113 @@ final class JdbcDynamicKeysetParametersProvider implements JdbcParameterValuesPr
                     quotedTable,
                     elapsedMillis(startedAtNanos));
             return partitions.toArray(new Serializable[0][]);
+        }
+    }
+
+    JdbcSplitDiscovery incrementalDiscovery(String query) {
+        return new JdbcSplitDiscovery() {
+            private volatile JdbcConnectionProvider active;
+            private volatile boolean closed;
+
+            @Override
+            public Batch discover(JdbcKeysetDiscoveryState state, int maxCount) throws Exception {
+                JdbcConnectionProvider connection =
+                        new SimpleJdbcConnectionProvider(connectionOptions) {
+                            @Override
+                            public Connection getOrEstablishConnection()
+                                    throws SQLException, ClassNotFoundException {
+                                if (closed) {
+                                    throw new SQLException("JDBC discovery is closed.");
+                                }
+                                Connection opened = super.getOrEstablishConnection();
+                                if (closed) {
+                                    closeConnection();
+                                    throw new SQLException("JDBC discovery is closed.");
+                                }
+                                return opened;
+                            }
+                        };
+                active = connection;
+                try {
+                    if (closed) {
+                        throw new SQLException("JDBC discovery is closed.");
+                    }
+                    return discoverBatch(connection, state, maxCount, query);
+                } finally {
+                    connection.closeConnection();
+                    active = null;
+                }
+            }
+
+            @Override
+            public void close() {
+                closed = true;
+                JdbcConnectionProvider connection = active;
+                if (connection != null) {
+                    connection.closeConnection();
+                }
+            }
+        };
+    }
+
+    JdbcSplitDiscovery.Batch discoverBatch(
+            JdbcConnectionProvider provider,
+            JdbcKeysetDiscoveryState state,
+            int maxCount,
+            String query)
+            throws SQLException, ClassNotFoundException {
+        if (maxCount <= 0) {
+            throw new IllegalArgumentException("Discovery batch must be positive.");
+        }
+        if (state.finished) {
+            return new JdbcSplitDiscovery.Batch(java.util.Collections.emptyList(), state);
+        }
+        // Count active discovery work across batches and restores, not queue backpressure time.
+        long started = System.nanoTime() - state.elapsedNanos;
+        try (DiscoveryQueryExecutor executor =
+                new DiscoveryQueryExecutor(
+                        provider,
+                        buildMinQuery(),
+                        buildNextBoundaryQuery(),
+                        buildNextValueQuery(),
+                        started)) {
+            Object start =
+                    state.initialized
+                            ? state.nextStart
+                            : executor.query(QueryKind.MINIMUM, predicateParameters);
+            List<JdbcSourceSplit> splits = new ArrayList<>();
+            int nextId = state.nextSplitId;
+            boolean finished = start == null;
+            while (!finished && splits.size() < maxCount) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new SQLException("Interrupted during JDBC partition discovery.");
+                }
+                if (nextId >= maxSplits) {
+                    throw new IllegalStateException(
+                            "Dynamic JDBC partition discovery exceeded scan.partition.max-splits="
+                                    + maxSplits);
+                }
+                Object end = queryNextBoundary(executor, start);
+                if (end != null && compare(start, end) >= 0) {
+                    end = queryNextValue(executor, start);
+                }
+                splits.add(
+                        new JdbcSourceSplit(
+                                "keyset-" + nextId++,
+                                query,
+                                dataQueryParameters(start, end),
+                                null));
+                finished = end == null;
+                start = end;
+            }
+            return new JdbcSplitDiscovery.Batch(
+                    splits,
+                    new JdbcKeysetDiscoveryState(
+                            true,
+                            start == null ? null : asSerializable(start),
+                            nextId,
+                            finished,
+                            System.nanoTime() - started));
         }
     }
 

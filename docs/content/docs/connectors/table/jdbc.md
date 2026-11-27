@@ -1150,3 +1150,47 @@ Flink supports connect to several databases which uses dialect like MySQL, Oracl
 </table>
 
 {{< top >}}
+
+
+## Incremental single-column keyset discovery (opt-in, Flink 1.20.3)
+
+`scan.partition.discovery.mode=all` (default) retains the legacy InputFormat path.
+Set `incremental` to use a bounded Source API implementation that discovers small batches asynchronously and assigns them on reader demand.
+The first version supports only `dynamic-keyset`, a single `scan.partition.column`, and `scan.partition.aware=none`.
+Composite columns, OceanBase partition awareness, and fixed-range combined with incremental mode are rejected; their existing `all` paths remain unchanged.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `scan.partition.discovery.mode` | `all` | `all` or `incremental`. |
+| `scan.partition.discovery.batch-size` | `32` | Maximum splits per asynchronous discovery batch, positive and no larger than queue capacity. |
+| `scan.partition.discovery.queue-capacity` | `128` | Positive limit on buffered newly discovered splits. Returned failed-task splits may temporarily exceed it; further discovery then pauses. |
+
+```sql
+'scan.partition.strategy' = 'dynamic-keyset',
+'scan.partition.column' = 'id',
+'scan.partition.chunk-size' = '8096',
+'scan.partition.discovery.mode' = 'incremental',
+'scan.partition.discovery.batch-size' = '32',
+'scan.partition.discovery.queue-capacity' = '128'
+```
+
+There is at most one discovery request in flight per cursor. Only the coordinator callback commits the next cursor together with its batch.
+An empty queue is not end of input until discovery is finished. Pushed-down LIMIT retains the single-query legacy path and does not start incremental discovery.
+Each batch opens and closes its discovery connection. Existing query timeout and retry classification apply; max-splits counts all batches and survives restore.
+In incremental mode total-timeout accumulates active discovery time, including retries and backoff, but excludes time waiting for queue consumption.
+Earlier availability of initial splits does not guarantee lower total job duration.
+
+### Recovery semantics
+
+The enumerator supports batch snapshots (`checkpointId=-1`, `SupportsBatchSnapshot`) of the committed cursor and pending splits.
+In Flink 1.20.3 BATCH mode, coordinator snapshots are triggered by execution-finished events, not by each discovery batch or by an independent `min-pause` timer. If the JobMaster fails before the first Source coordinator snapshot, recovery restarts discovery and reading from the beginning. Enabling HA and batch job recovery therefore does not by itself resume the latest in-flight cursor or pending queue; later exact progress recovery depends on a usable framework snapshot and must be verified separately.
+Failed readers re-read returned splits from the start (at-least-once); unstable JDBC row-number offsets are not used to skip rows.
+JobMaster progress recovery additionally requires the Flink 1.20.3 Adaptive Batch Scheduler, HA, `execution.batch.job-recovery.enabled=true`, persistent recovery storage and the framework's intermediate-result retention prerequisites.
+A new submission does not inherit the previous cursor. Bounded streaming execution also has only split-level at-least-once semantics.
+Ordinary multi-connection JDBC reads do not establish a consistent database snapshot. Validate recovery against static data; concurrent source changes are outside this guarantee.
+Sink commit/abort or idempotence determines final external results; source replays do not establish end-to-end exactly-once for arbitrary sinks.
+Incremental and legacy state are not interchangeable. To roll back, stop the job, remove incremental mode or set it to `all`, and resubmit a full scan.
+Discovery/assignment logs report cumulative split count, pending queue size, completion, active discovery duration and split-to-reader assignment.
+Local unit verification does not replace deployed TaskManager/JobMaster fault-injection and sink reconciliation tests.
+
+Queue capacity bounds only newly discovered, unassigned splits. Framework assignment tracking for rollback may still grow with cumulative assignments; this is not a constant-memory guarantee for all coordinator state.

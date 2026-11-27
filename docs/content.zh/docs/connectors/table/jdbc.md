@@ -1148,3 +1148,49 @@ Flink 支持连接到多个使用方言（dialect）的数据库，如 MySQL、O
 </table>
 
 {{< top >}}
+
+
+## 单列动态分片的增量发现（可选，Flink 1.20.3）
+
+默认 `scan.partition.discovery.mode='all'` 保留现有 InputFormat 执行路径。
+设置 `incremental` 后使用有界 Source API，后台分批探查边界，Reader 按需领取分片；无需先探查整张表才能开始读取。
+首版仅支持 `dynamic-keyset` + 单列 `scan.partition.column` + `scan.partition.aware='none'`。
+与 `scan.partition.columns`、`aware='oceanbase'`、`fixed-range` 组合会明确失败；这些能力在默认 `all` 模式下保持原样。
+
+| 参数 | 默认值 | 含义 |
+| --- | --- | --- |
+| `scan.partition.discovery.mode` | `all` | `all` 或 `incremental`，显式选择新执行路径。 |
+| `scan.partition.discovery.batch-size` | `32` | 每次后台探查最多生成的分片数，必须大于 0 且不超过 queue-capacity。 |
+| `scan.partition.discovery.queue-capacity` | `128` | 新发现分片的待分配队列容量，必须大于 0。故障退回片可临时使队列超限，此时暂停新探查。 |
+
+```sql
+'scan.partition.strategy' = 'dynamic-keyset',
+'scan.partition.column' = 'id',
+'scan.partition.chunk-size' = '8096',
+'scan.partition.discovery.mode' = 'incremental',
+'scan.partition.discovery.batch-size' = '32',
+'scan.partition.discovery.queue-capacity' = '128'
+```
+
+同一游标最多一个探查请求在途。探查线程不修改协调状态，回调一起提交分片和下一游标。
+队列暂时为空不代表结束；只有探查完成且队列为空才通知 Reader 不再有新分片。
+下推 LIMIT 时保留单查询语义，不对每片单独应用 LIMIT，不启动增量边界探查。
+每批重建并关闭探查连接，既有异常分类、重连、查询超时仍生效。
+`scan.partition.max-splits` 按整个作业累计，恢复后不清零；增量模式的 total-timeout 累计实际探查时间（含重试和退避），不包括等待队列消费的时间。
+因此首批可更早读取，但连接开销、数据库负载和下游提交可能使总耗时没有改善。
+
+### 批恢复与一致性边界
+
+- BATCH 没有常规周期性 Checkpoint。新 Enumerator 支持 `snapshotState(-1)` 和 `SupportsBatchSnapshot`，保存探查游标和待分配分片。
+- Flink 1.20.3 的 BATCH 协调器快照由 execution-finished 事件驱动，不会随每个 discovery batch 保存，也不是由 `min-pause` 独立周期触发。首份 Source 协调器快照之前发生 JobMaster 故障，会从头探查和读取；开启 HA 与批作业恢复本身不等于续跑最新的在途游标或 pending 队列。后续精确进度恢复仍依赖可用的框架快照，需要单独验证。
+- TaskManager 失败但协调器存活时，按框架 `addSplitsBack` 退回的分片重分配，允许整片从头重读，不依赖不稳定的 JDBC 行号续读。
+- JobMaster 故障后保留批进度还需要 Flink 1.20.3 的 AdaptiveBatch、HA、`execution.batch.job-recovery.enabled=true` 及相应持久存储和中间结果保留条件。实现接口不等于部署已具备这些条件。
+- 重新提交一个新 Job 不自动继承旧游标。STREAMING 有界运行也只有分片级 at-least-once，不承诺行级精确恢复。
+- 普通 JDBC 的多连接探查/读取不是一致数据库快照；并发更新、删除或分片键移动仍可能影响结果。静态源数据是逐行恢复验证基线。
+- Source 重读不等于下游最终重复；最终提交、撤销或幂等依赖具体 Sink，不能承诺任意 Sink 端到端 exactly-once。
+
+恢复状态使用独立版本，不能与旧 InputFormat 状态互换。回滚时停止任务，移除新模式配置或设为 `all`，再重新提交全量任务。
+日志 `Incremental JDBC discovery committed` 记录累计分片数、pending、finished 与探查耗时；`Incremental JDBC assigned split` 记录分配事件。
+本功能的本地工程验证与远端 TM/JM 故障注入、真实 Sink 对账应分别记录，不以本地测试替代生产验证。
+
+queue-capacity 只限制新发现且尚未分配的分片；Flink 为失败回退保存的已分配分片跟踪仍可能随累计分片数增长，并不保证整个作业的协调状态为常量内存。

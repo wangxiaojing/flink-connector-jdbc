@@ -129,6 +129,24 @@ public class JdbcConnectorOptions {
                     .noDefaultValue()
                     .withDescription("The target number of rows in each dynamic-keyset partition.");
 
+    public static final ConfigOption<String> SCAN_PARTITION_DISCOVERY_MODE =
+            ConfigOptions.key("scan.partition.discovery.mode")
+                    .stringType()
+                    .defaultValue("all")
+                    .withDescription(
+                            "all keeps the legacy InputFormat; incremental discovers single-column keyset splits on demand.");
+    public static final ConfigOption<Integer> SCAN_PARTITION_DISCOVERY_BATCH_SIZE =
+            ConfigOptions.key("scan.partition.discovery.batch-size")
+                    .intType()
+                    .defaultValue(32)
+                    .withDescription("Maximum number of splits discovered per asynchronous batch.");
+    public static final ConfigOption<Integer> SCAN_PARTITION_DISCOVERY_QUEUE_CAPACITY =
+            ConfigOptions.key("scan.partition.discovery.queue-capacity")
+                    .intType()
+                    .defaultValue(128)
+                    .withDescription(
+                            "Maximum buffered newly discovered splits; returned splits may temporarily exceed this limit.");
+
     public static final ConfigOption<Integer> SCAN_PARTITION_MAX_SPLITS =
             ConfigOptions.key("scan.partition.max-splits")
                     .intType()

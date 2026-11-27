@@ -69,8 +69,11 @@ import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SC
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_CHUNK_SIZE;
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_COLUMN;
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_COLUMNS;
+import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_DISCOVERY_BATCH_SIZE;
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_DISCOVERY_MAX_RETRIES;
+import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_DISCOVERY_MODE;
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_DISCOVERY_QUERY_TIMEOUT;
+import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_DISCOVERY_QUEUE_CAPACITY;
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_DISCOVERY_RETRY_BACKOFF;
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_DISCOVERY_TOTAL_TIMEOUT;
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_LOWER_BOUND;
@@ -260,7 +263,14 @@ public class JdbcDynamicTableFactory implements DynamicTableSourceFactory, Dynam
         final JdbcScanPartitionStrategy partitionStrategy =
                 JdbcScanPartitionStrategy.fromOption(readableConfig.get(SCAN_PARTITION_STRATEGY));
         final JdbcReadOptions.Builder builder =
-                JdbcReadOptions.builder().setPartitionStrategy(partitionStrategy);
+                JdbcReadOptions.builder()
+                        .setPartitionStrategy(partitionStrategy)
+                        .setPartitionDiscoveryMode(
+                                readableConfig.get(SCAN_PARTITION_DISCOVERY_MODE))
+                        .setPartitionDiscoveryBatchSize(
+                                readableConfig.get(SCAN_PARTITION_DISCOVERY_BATCH_SIZE))
+                        .setPartitionDiscoveryQueueCapacity(
+                                readableConfig.get(SCAN_PARTITION_DISCOVERY_QUEUE_CAPACITY));
         if (partitionColumnName.isPresent()) {
             if (readableConfig.getOptional(SCAN_PARTITION_COLUMNS).isPresent()) {
                 builder.setPartitionColumnNames(
@@ -368,6 +378,9 @@ public class JdbcDynamicTableFactory implements DynamicTableSourceFactory, Dynam
         optionalOptions.add(SCAN_PARTITION_DISCOVERY_RETRY_BACKOFF);
         optionalOptions.add(SCAN_PARTITION_DISCOVERY_QUERY_TIMEOUT);
         optionalOptions.add(SCAN_PARTITION_DISCOVERY_TOTAL_TIMEOUT);
+        optionalOptions.add(SCAN_PARTITION_DISCOVERY_MODE);
+        optionalOptions.add(SCAN_PARTITION_DISCOVERY_BATCH_SIZE);
+        optionalOptions.add(SCAN_PARTITION_DISCOVERY_QUEUE_CAPACITY);
         optionalOptions.add(SCAN_PARTITION_LOWER_BOUND);
         optionalOptions.add(SCAN_PARTITION_UPPER_BOUND);
         optionalOptions.add(SCAN_PARTITION_NUM);
@@ -419,6 +432,36 @@ public class JdbcDynamicTableFactory implements DynamicTableSourceFactory, Dynam
         JdbcScanPartitionStrategy partitionStrategy =
                 JdbcScanPartitionStrategy.fromOption(config.get(SCAN_PARTITION_STRATEGY));
         String aware = config.get(SCAN_PARTITION_AWARE);
+        String discoveryMode = config.get(SCAN_PARTITION_DISCOVERY_MODE);
+        if (!"all".equals(discoveryMode) && !"incremental".equals(discoveryMode)) {
+            throw new IllegalArgumentException(
+                    "scan.partition.discovery.mode must be all or incremental.");
+        }
+        int discoveryBatch = config.get(SCAN_PARTITION_DISCOVERY_BATCH_SIZE);
+        int queueCapacity = config.get(SCAN_PARTITION_DISCOVERY_QUEUE_CAPACITY);
+        if (queueCapacity <= 0) {
+            throw new IllegalArgumentException(
+                    "scan.partition.discovery.queue-capacity must be greater than zero.");
+        }
+        if (discoveryBatch <= 0 || discoveryBatch > queueCapacity) {
+            throw new IllegalArgumentException(
+                    "scan.partition.discovery.batch-size must be positive and <= queue-capacity.");
+        }
+        if ("incremental".equals(discoveryMode)) {
+            if (partitionStrategy != JdbcScanPartitionStrategy.DYNAMIC_KEYSET) {
+                throw new IllegalArgumentException(
+                        "incremental discovery requires dynamic-keyset.");
+            }
+            if (config.getOptional(SCAN_PARTITION_COLUMNS).isPresent()) {
+                throw new IllegalArgumentException(
+                        "incremental discovery requires a single scan.partition.column.");
+            }
+            if (!"none".equals(aware)) {
+                throw new IllegalArgumentException(
+                        "incremental discovery requires scan.partition.aware=none.");
+            }
+        }
+
         if (!"none".equals(aware) && !"oceanbase".equals(aware)) {
             throw new IllegalArgumentException("scan.partition.aware must be none or oceanbase.");
         }

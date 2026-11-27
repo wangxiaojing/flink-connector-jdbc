@@ -310,6 +310,113 @@ class JdbcDynamicKeysetParametersProviderTest {
         assertThat(executions).hasValue(1);
     }
 
+    @Test
+    void incrementalBatchesMatchLegacyBoundariesAndFilteredRows() throws Exception {
+        JdbcDynamicKeysetParametersProvider provider = provider(1, "VALID");
+        Serializable[][] expected = provider.discoverParameterValues(connection);
+        JdbcKeysetDiscoveryState state = JdbcKeysetDiscoveryState.initial();
+        java.util.List<Serializable[]> actual = new java.util.ArrayList<>();
+        try (JdbcSplitDiscovery discovery =
+                provider.incrementalDiscovery(
+                        "SELECT ID FROM ORDERS WHERE ID >= ? AND (? IS NULL OR ID < ?) AND STATUS = ?")) {
+            java.util.List<Long> rows = new java.util.ArrayList<>();
+            while (!state.finished) {
+                JdbcSplitDiscovery.Batch batch = discovery.discover(state, 1);
+                assertThat(batch.splits).hasSize(1);
+                for (org.apache.flink.connector.jdbc.core.datastream.source.split.JdbcSourceSplit
+                        split : batch.splits) {
+                    actual.add((Serializable[]) split.getParameters());
+                    try (PreparedStatement query =
+                            connection.prepareStatement(split.getSqlTemplate())) {
+                        Object[] params = split.getParameters();
+                        for (int i = 0; i < params.length; i++) {
+                            query.setObject(i + 1, params[i]);
+                        }
+                        try (java.sql.ResultSet rs = query.executeQuery()) {
+                            while (rs.next()) {
+                                rows.add(rs.getLong(1));
+                            }
+                        }
+                    }
+                }
+                assertThat(batch.state.nextSplitId).isGreaterThan(state.nextSplitId);
+                state = batch.state;
+            }
+            assertThat(rows).containsExactly(1L, 1000000L, 1000000000000L);
+        }
+        assertThat(actual.toArray(new Serializable[0][])).isDeepEqualTo(expected);
+    }
+
+    @Test
+    void incrementalDiscoveryHandlesEmptyInputDuplicatesAndGlobalSplitLimit() throws Exception {
+        try (JdbcSplitDiscovery empty = provider(1, "MISSING").incrementalDiscovery("SELECT ?")) {
+            JdbcSplitDiscovery.Batch batch = empty.discover(JdbcKeysetDiscoveryState.initial(), 1);
+            assertThat(batch.splits).isEmpty();
+            assertThat(batch.state.finished).isTrue();
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("INSERT INTO ORDERS VALUES (1, 'VALID'), (1, 'VALID')");
+        }
+        JdbcDynamicKeysetParametersProvider provider = provider(1, "VALID");
+        java.util.List<Serializable[]> boundaries = new java.util.ArrayList<>();
+        JdbcKeysetDiscoveryState state = JdbcKeysetDiscoveryState.initial();
+        try (JdbcSplitDiscovery discovery = provider.incrementalDiscovery("SELECT ?")) {
+            while (!state.finished) {
+                JdbcSplitDiscovery.Batch batch = discovery.discover(state, 1);
+                for (org.apache.flink.connector.jdbc.core.datastream.source.split.JdbcSourceSplit
+                        split : batch.splits) {
+                    boundaries.add((Serializable[]) split.getParameters());
+                }
+                state = batch.state;
+            }
+        }
+        assertThat(boundaries.toArray(new Serializable[0][]))
+                .isDeepEqualTo(provider.discoverParameterValues(connection));
+        try (JdbcSplitDiscovery discovery = provider.incrementalDiscovery("SELECT ?")) {
+            JdbcKeysetDiscoveryState limit =
+                    new JdbcKeysetDiscoveryState(true, 1L, 100_000, false, 0);
+            assertThatThrownBy(() -> discovery.discover(limit, 1))
+                    .hasMessageContaining("max-splits");
+            JdbcKeysetDiscoveryState timeout =
+                    new JdbcKeysetDiscoveryState(true, 1L, 0, false, Long.MAX_VALUE / 2);
+            assertThatThrownBy(() -> discovery.discover(timeout, 1))
+                    .hasMessageContaining("total-timeout");
+        }
+    }
+
+    @Test
+    void incrementalFailureRetriesOnlyRecoverableQueriesAndKeepsCommittedState() throws Exception {
+        for (boolean transientFailure : new boolean[] {true, false}) {
+            AtomicInteger executions = new AtomicInteger();
+            Connection failing =
+                    connectionThrowingOnEveryExecution(
+                            connection,
+                            executions,
+                            () ->
+                                    transientFailure
+                                            ? new SQLTransientException("retry", "40001")
+                                            : new SQLSyntaxErrorException("invalid", "42000"));
+            JdbcConnectionProvider jdbc = org.mockito.Mockito.mock(JdbcConnectionProvider.class);
+            org.mockito.Mockito.when(jdbc.getOrEstablishConnection()).thenReturn(failing);
+            JdbcDynamicKeysetParametersProvider discovery =
+                    provider(2, 100, 1, Duration.ofSeconds(5), "VALID");
+            JdbcKeysetDiscoveryState state = JdbcKeysetDiscoveryState.initial();
+            assertThatThrownBy(() -> discovery.discoverBatch(jdbc, state, 1, "SELECT ?"))
+                    .isInstanceOf(SQLException.class);
+            assertThat(executions).hasValue(transientFailure ? 2 : 1);
+            assertThat(state.nextSplitId).isZero();
+            assertThat(state.initialized).isFalse();
+        }
+    }
+
+    @Test
+    void closedIncrementalDiscoveryCannotOpenMoreWork() throws Exception {
+        JdbcSplitDiscovery discovery = provider(1, "VALID").incrementalDiscovery("SELECT ?");
+        discovery.close();
+        assertThatThrownBy(() -> discovery.discover(JdbcKeysetDiscoveryState.initial(), 1))
+                .hasMessageContaining("closed");
+    }
+
     private JdbcDynamicKeysetParametersProvider provider(int chunkSize, String status) {
         return provider(chunkSize, 100_000, 3, Duration.ofMinutes(5), status);
     }

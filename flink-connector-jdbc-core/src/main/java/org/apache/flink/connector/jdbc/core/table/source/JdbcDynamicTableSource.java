@@ -34,6 +34,7 @@ import org.apache.flink.table.connector.source.DynamicTableSource;
 import org.apache.flink.table.connector.source.InputFormatProvider;
 import org.apache.flink.table.connector.source.LookupTableSource;
 import org.apache.flink.table.connector.source.ScanTableSource;
+import org.apache.flink.table.connector.source.SourceProvider;
 import org.apache.flink.table.connector.source.abilities.SupportsFilterPushDown;
 import org.apache.flink.table.connector.source.abilities.SupportsLimitPushDown;
 import org.apache.flink.table.connector.source.abilities.SupportsProjectionPushDown;
@@ -146,6 +147,7 @@ public class JdbcDynamicTableSource
                         DataType.getFieldNames(physicalRowDataType).toArray(new String[0]),
                         new String[0]);
         final List<String> predicates = new ArrayList<String>();
+        JdbcDynamicKeysetParametersProvider incrementalDiscovery = null;
 
         if (readOptions.getPartitionColumnNames().size() == 2
                 || "oceanbase".equals(readOptions.getPartitionAware())) {
@@ -169,7 +171,7 @@ public class JdbcDynamicTableSource
                     builder.setParametersProvider(
                             new JdbcGenericParameterValuesProvider(replicatePushdownParamsForN(1)));
                 } else {
-                    builder.setParametersProvider(
+                    JdbcDynamicKeysetParametersProvider keysetProvider =
                             new JdbcDynamicKeysetParametersProvider(
                                     options,
                                     dialect,
@@ -181,7 +183,11 @@ public class JdbcDynamicTableSource
                                     readOptions.getPartitionDiscoveryQueryTimeout(),
                                     readOptions.getPartitionDiscoveryTotalTimeout(),
                                     resolvedPredicates,
-                                    pushdownParams));
+                                    pushdownParams);
+                    builder.setParametersProvider(keysetProvider);
+                    if ("incremental".equals(readOptions.getPartitionDiscoveryMode())) {
+                        incrementalDiscovery = keysetProvider;
+                    }
                     predicates.add(
                             dialect.quoteIdentifier(partitionColumn)
                                     + " >= ? AND (? IS NULL OR "
@@ -230,6 +236,16 @@ public class JdbcDynamicTableSource
         builder.setRowDataTypeInfo(
                 runtimeProviderContext.createTypeInformation(physicalRowDataType));
 
+        if (incrementalDiscovery != null) {
+            return SourceProvider.of(
+                    new JdbcIncrementalSource(
+                            options,
+                            readOptions,
+                            incrementalDiscovery,
+                            query,
+                            dialect.getRowConverter(rowType),
+                            runtimeProviderContext.createTypeInformation(physicalRowDataType)));
+        }
         return InputFormatProvider.of(builder.build());
     }
 

@@ -44,6 +44,10 @@ public class JdbcReadOptions implements Serializable {
     private final Duration partitionDiscoveryQueryTimeout;
     private final Duration partitionDiscoveryTotalTimeout;
 
+    private final String partitionDiscoveryMode;
+    private final int partitionDiscoveryBatchSize;
+    private final int partitionDiscoveryQueueCapacity;
+
     private final int fetchSize;
     private final boolean autoCommit;
 
@@ -62,6 +66,9 @@ public class JdbcReadOptions implements Serializable {
             Duration partitionDiscoveryRetryBackoff,
             Duration partitionDiscoveryQueryTimeout,
             Duration partitionDiscoveryTotalTimeout,
+            String partitionDiscoveryMode,
+            int partitionDiscoveryBatchSize,
+            int partitionDiscoveryQueueCapacity,
             int fetchSize,
             boolean autoCommit) {
         this.query = query;
@@ -80,6 +87,9 @@ public class JdbcReadOptions implements Serializable {
         this.partitionDiscoveryQueryTimeout = partitionDiscoveryQueryTimeout;
         this.partitionDiscoveryTotalTimeout = partitionDiscoveryTotalTimeout;
 
+        this.partitionDiscoveryMode = partitionDiscoveryMode;
+        this.partitionDiscoveryBatchSize = partitionDiscoveryBatchSize;
+        this.partitionDiscoveryQueueCapacity = partitionDiscoveryQueueCapacity;
         this.fetchSize = fetchSize;
         this.autoCommit = autoCommit;
     }
@@ -140,6 +150,18 @@ public class JdbcReadOptions implements Serializable {
         return partitionDiscoveryTotalTimeout;
     }
 
+    public String getPartitionDiscoveryMode() {
+        return partitionDiscoveryMode;
+    }
+
+    public int getPartitionDiscoveryBatchSize() {
+        return partitionDiscoveryBatchSize;
+    }
+
+    public int getPartitionDiscoveryQueueCapacity() {
+        return partitionDiscoveryQueueCapacity;
+    }
+
     public int getFetchSize() {
         return fetchSize;
     }
@@ -173,6 +195,9 @@ public class JdbcReadOptions implements Serializable {
                             partitionDiscoveryQueryTimeout, options.partitionDiscoveryQueryTimeout)
                     && Objects.equals(
                             partitionDiscoveryTotalTimeout, options.partitionDiscoveryTotalTimeout)
+                    && Objects.equals(partitionDiscoveryMode, options.partitionDiscoveryMode)
+                    && partitionDiscoveryBatchSize == options.partitionDiscoveryBatchSize
+                    && partitionDiscoveryQueueCapacity == options.partitionDiscoveryQueueCapacity
                     && Objects.equals(fetchSize, options.fetchSize)
                     && Objects.equals(autoCommit, options.autoCommit);
         } else {
@@ -197,6 +222,10 @@ public class JdbcReadOptions implements Serializable {
         protected Duration partitionDiscoveryRetryBackoff = Duration.ofSeconds(1);
         protected Duration partitionDiscoveryQueryTimeout = Duration.ofMinutes(5);
         protected Duration partitionDiscoveryTotalTimeout = Duration.ofMinutes(30);
+
+        protected String partitionDiscoveryMode = "all";
+        protected int partitionDiscoveryBatchSize = 32;
+        protected int partitionDiscoveryQueueCapacity = 128;
 
         protected int fetchSize = 0;
         protected boolean autoCommit = true;
@@ -295,6 +324,21 @@ public class JdbcReadOptions implements Serializable {
             return this;
         }
 
+        public Builder setPartitionDiscoveryMode(String value) {
+            partitionDiscoveryMode = value;
+            return this;
+        }
+
+        public Builder setPartitionDiscoveryBatchSize(int value) {
+            partitionDiscoveryBatchSize = value;
+            return this;
+        }
+
+        public Builder setPartitionDiscoveryQueueCapacity(int value) {
+            partitionDiscoveryQueueCapacity = value;
+            return this;
+        }
+
         public JdbcReadOptions build() {
             return new JdbcReadOptions(
                     query,
@@ -311,6 +355,9 @@ public class JdbcReadOptions implements Serializable {
                     partitionDiscoveryRetryBackoff,
                     partitionDiscoveryQueryTimeout,
                     partitionDiscoveryTotalTimeout,
+                    partitionDiscoveryMode,
+                    partitionDiscoveryBatchSize,
+                    partitionDiscoveryQueueCapacity,
                     fetchSize,
                     autoCommit);
         }

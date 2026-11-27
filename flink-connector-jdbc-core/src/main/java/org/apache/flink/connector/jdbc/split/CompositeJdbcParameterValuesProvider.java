@@ -40,11 +40,14 @@ public class CompositeJdbcParameterValuesProvider implements JdbcParameterValues
 
     @Override
     public Serializable[][] getParameterValues() {
-        int batchNum = this.a.getParameterValues().length;
+        // Providers may regenerate the entire array on each call. Fetch once per merge.
+        Serializable[][] aParameters = a.getParameterValues();
+        Serializable[][] bParameters = b.getParameterValues();
+        int batchNum = aParameters.length;
         Serializable[][] parameters = new Serializable[batchNum][];
         for (int i = 0; i < batchNum; i++) {
-            Serializable[] aSlice = a.getParameterValues()[i];
-            Serializable[] bSlice = b.getParameterValues()[i];
+            Serializable[] aSlice = aParameters[i];
+            Serializable[] bSlice = bParameters[i];
             int totalLen = aSlice.length + bSlice.length;
 
             Serializable[] batchParams = new Serializable[totalLen];

@@ -18,21 +18,27 @@
 
 package org.apache.flink.connector.jdbc.core.table.source;
 
+import org.apache.flink.api.common.RuntimeExecutionMode;
 import org.apache.flink.connector.jdbc.core.table.FilterHandlingPolicy;
 import org.apache.flink.connector.jdbc.derby.database.dialect.DerbyDialect;
 import org.apache.flink.connector.jdbc.internal.options.InternalJdbcConnectionOptions;
 import org.apache.flink.connector.jdbc.internal.options.JdbcReadOptions;
 import org.apache.flink.connector.jdbc.internal.options.JdbcScanPartitionStrategy;
 import org.apache.flink.core.io.InputSplit;
+import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.table.api.DataTypes;
 import org.apache.flink.table.connector.Projection;
+import org.apache.flink.table.connector.ProviderContext;
+import org.apache.flink.table.connector.source.DataStreamScanProvider;
 import org.apache.flink.table.connector.source.InputFormatProvider;
 import org.apache.flink.table.connector.source.ScanTableSource;
 import org.apache.flink.table.data.DecimalData;
 import org.apache.flink.table.data.RowData;
+import org.apache.flink.table.runtime.typeutils.InternalTypeInfo;
 import org.apache.flink.table.runtime.typeutils.RowDataSerializer;
 import org.apache.flink.table.types.DataType;
 import org.apache.flink.table.types.logical.RowType;
+import org.apache.flink.util.CloseableIterator;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -48,6 +54,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -64,6 +71,19 @@ class JdbcScanColumnMappingTest {
                     DataTypes.FIELD("NULL_FIELD", DataTypes.BIGINT()),
                     DataTypes.FIELD("CODE", DataTypes.STRING().notNull()),
                     DataTypes.FIELD("LABEL", DataTypes.STRING()));
+
+    private static String describeRow(RowData row, RowType rowType, List<String> names) {
+        assertThat(row.getArity()).isEqualTo(names.size());
+        List<String> values = new ArrayList<>();
+        for (int i = 0; i < names.size(); i++) {
+            Object value = RowData.createFieldGetter(rowType.getTypeAt(i), i).getFieldOrNull(row);
+            values.add(names.get(i) + "=" + value);
+            if (names.get(i).equals("ID")) {
+                assertThat(value).isNotNull();
+            }
+        }
+        return String.join(",", values);
+    }
 
     @ParameterizedTest(name = "strategy={0}, projection={1}")
     @CsvSource({
@@ -127,46 +147,54 @@ class JdbcScanColumnMappingTest {
                                         : new int[][] {{0}, {1}, {2}, {3}, {4}};
                 DataType outputType = Projection.of(projected).project(SCHEMA);
                 source.applyProjection(projected, outputType);
-                JdbcRowDataInputFormat input =
-                        (JdbcRowDataInputFormat)
-                                ((InputFormatProvider)
-                                                source.getScanRuntimeProvider(
-                                                        mock(ScanTableSource.ScanContext.class)))
-                                        .createInputFormat();
-                InputSplit[] splits = input.createInputSplits(3);
-                List<String> actual = new ArrayList<>();
                 RowType rowType = (RowType) outputType.getLogicalType();
                 List<String> names = DataType.getFieldNames(outputType);
-                input.openInputFormat();
-                try {
-                    for (InputSplit split : splits) {
-                        if (split instanceof JdbcKeysetInputSplit) {
-                            assertThat(((JdbcKeysetInputSplit) split).getQuery())
-                                    .startsWith("SELECT " + String.join(", ", names) + " FROM");
-                        }
-                        input.open(split);
-                        try {
-                            while (!input.reachedEnd()) {
-                                RowData row = input.nextRecord(null);
-                                assertThat(row.getArity()).isEqualTo(names.size());
-                                List<String> values = new ArrayList<>();
-                                for (int i = 0; i < names.size(); i++) {
-                                    Object value =
-                                            RowData.createFieldGetter(rowType.getTypeAt(i), i)
-                                                    .getFieldOrNull(row);
-                                    values.add(names.get(i) + "=" + value);
-                                    if (names.get(i).equals("ID")) {
-                                        assertThat(value).isNotNull();
-                                    }
-                                }
-                                actual.add(String.join(",", values));
-                            }
-                        } finally {
-                            input.close();
+                ScanTableSource.ScanContext context = mock(ScanTableSource.ScanContext.class);
+                when(context.<RowData>createTypeInformation(outputType))
+                        .thenReturn(InternalTypeInfo.of(rowType));
+                ScanTableSource.ScanRuntimeProvider runtime =
+                        source.getScanRuntimeProvider(context);
+                List<String> actual = new ArrayList<>();
+                if (strategy.equals("plain") || strategy.equals("fixed")) {
+                    assertThat(runtime).isInstanceOf(DataStreamScanProvider.class);
+                    StreamExecutionEnvironment env =
+                            StreamExecutionEnvironment.getExecutionEnvironment();
+                    env.setRuntimeMode(RuntimeExecutionMode.BATCH);
+                    env.setParallelism(3);
+                    ProviderContext providerContext = name -> Optional.empty();
+                    try (CloseableIterator<RowData> iterator =
+                            ((DataStreamScanProvider) runtime)
+                                    .produceDataStream(providerContext, env)
+                                    .executeAndCollect()) {
+                        while (iterator.hasNext()) {
+                            actual.add(describeRow(iterator.next(), rowType, names));
                         }
                     }
-                } finally {
-                    input.closeInputFormat();
+                } else {
+                    assertThat(runtime).isInstanceOf(InputFormatProvider.class);
+                    JdbcRowDataInputFormat input =
+                            (JdbcRowDataInputFormat)
+                                    ((InputFormatProvider) runtime).createInputFormat();
+                    InputSplit[] splits = input.createInputSplits(3);
+                    input.openInputFormat();
+                    try {
+                        for (InputSplit split : splits) {
+                            if (split instanceof JdbcKeysetInputSplit) {
+                                assertThat(((JdbcKeysetInputSplit) split).getQuery())
+                                        .startsWith("SELECT " + String.join(", ", names) + " FROM");
+                            }
+                            input.open(split);
+                            try {
+                                while (!input.reachedEnd()) {
+                                    actual.add(describeRow(input.nextRecord(null), rowType, names));
+                                }
+                            } finally {
+                                input.close();
+                            }
+                        }
+                    } finally {
+                        input.closeInputFormat();
+                    }
                 }
                 List<List<String>> rows =
                         Arrays.asList(

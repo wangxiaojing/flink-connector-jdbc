@@ -171,7 +171,8 @@ public class JdbcDynamicTableSource
                         .setDBUrl(options.getDbURL())
                         .setUsername(options.getUsername().orElse(null))
                         .setPassword(options.getPassword().orElse(null))
-                        .setAutoCommit(readOptions.getAutoCommit());
+                        .setAutoCommit(readOptions.getAutoCommit())
+                        .setReaderReuseEnabled(readOptions.isReaderReuseEnabled());
 
         if (readOptions.getFetchSize() != 0) {
             builder.setResultSetFetchSize(readOptions.getFetchSize());

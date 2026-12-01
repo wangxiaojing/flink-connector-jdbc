@@ -21,7 +21,9 @@ package org.apache.flink.connector.jdbc.core.datastream.source.reader;
 import org.apache.flink.api.connector.source.SourceReaderContext;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.connector.base.source.reader.SingleThreadMultiplexSourceReaderBase;
+import org.apache.flink.connector.base.source.reader.fetcher.SingleThreadFetcherManager;
 import org.apache.flink.connector.base.source.reader.splitreader.SplitReader;
+import org.apache.flink.connector.jdbc.core.datastream.source.JdbcSourceOptions;
 import org.apache.flink.connector.jdbc.core.datastream.source.split.JdbcSourceSplit;
 import org.apache.flink.connector.jdbc.core.datastream.source.split.JdbcSourceSplitState;
 
@@ -37,11 +39,34 @@ public class JdbcSourceReader<OUT>
         extends SingleThreadMultiplexSourceReaderBase<
                 RecordAndOffset<OUT>, OUT, JdbcSourceSplit, JdbcSourceSplitState<JdbcSourceSplit>> {
 
+    private final SingleThreadFetcherManager<RecordAndOffset<OUT>, JdbcSourceSplit> fetcherManager;
+
     public JdbcSourceReader(
             Supplier<SplitReader<RecordAndOffset<OUT>, JdbcSourceSplit>> splitReaderSupplier,
             Configuration config,
             SourceReaderContext context) {
-        super(splitReaderSupplier, new JdbcRecordEmitter<>(), config, context);
+        this(
+                config.get(JdbcSourceOptions.READER_REUSE_ENABLED)
+                        ? new JdbcReusableSplitFetcherManager<>(splitReaderSupplier, config)
+                        : new SingleThreadFetcherManager<>(splitReaderSupplier, config),
+                config,
+                context);
+    }
+
+    private JdbcSourceReader(
+            SingleThreadFetcherManager<RecordAndOffset<OUT>, JdbcSourceSplit> manager,
+            Configuration config,
+            SourceReaderContext context) {
+        super(manager, new JdbcRecordEmitter<>(), config, context);
+        this.fetcherManager = manager;
+    }
+
+    @Override
+    public void notifyNoMoreSplits() {
+        if (fetcherManager instanceof JdbcReusableSplitFetcherManager) {
+            ((JdbcReusableSplitFetcherManager<?, ?>) fetcherManager).notifyNoMoreSplits();
+        }
+        super.notifyNoMoreSplits();
     }
 
     @Override

@@ -107,6 +107,7 @@ public class JdbcSourceBuilder<OUT> {
     private int resultSetFetchSize;
     // Boolean to distinguish between default value and explicitly set autoCommit mode.
     private Boolean autoCommit;
+    private boolean readerReuseEnabled = true;
 
     private DeliveryGuarantee deliveryGuarantee;
     private @Nullable ContinuousUnBoundingSettings continuousUnBoundingSettings;
@@ -240,6 +241,12 @@ public class JdbcSourceBuilder<OUT> {
         return this;
     }
 
+    /** Enables cross-split reader reuse for bounded sources. */
+    public JdbcSourceBuilder<OUT> setReaderReuseEnabled(boolean enabled) {
+        this.readerReuseEnabled = enabled;
+        return this;
+    }
+
     public JdbcSourceBuilder<OUT> setAutoCommit(boolean autoCommit) {
         this.autoCommit = autoCommit;
         return this;
@@ -288,6 +295,9 @@ public class JdbcSourceBuilder<OUT> {
         this.configuration.set(
                 JdbcSourceOptions.READER_FETCH_BATCH_SIZE, splitReaderFetchBatchSize);
         this.configuration.set(JdbcSourceOptions.AUTO_COMMIT, autoCommit);
+        this.configuration.set(
+                JdbcSourceOptions.READER_REUSE_ENABLED,
+                readerReuseEnabled && continuousUnBoundingSettings == null);
 
         Preconditions.checkState(
                 !StringUtils.isNullOrWhitespaceOnly(sql), "'sql' mustn't be null or empty.");

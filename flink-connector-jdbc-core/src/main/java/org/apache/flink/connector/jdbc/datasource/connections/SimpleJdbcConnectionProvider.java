@@ -116,6 +116,8 @@ public class SimpleJdbcConnectionProvider implements JdbcConnectionProvider, Ser
         if (isConnectionValid()) {
             return connection;
         }
+        // Release an invalid but not necessarily closed connection before replacing it.
+        closeConnection();
         if (jdbcOptions.getDriverName() == null) {
             connection = DriverManager.getConnection(jdbcOptions.getDbURL(), getProperties());
         } else {

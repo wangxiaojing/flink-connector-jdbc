@@ -76,6 +76,7 @@ final class JdbcIncrementalSource
         Configuration config = new Configuration();
         config.set(JdbcSourceOptions.RESULTSET_FETCH_SIZE, readOptions.getFetchSize());
         config.set(JdbcSourceOptions.AUTO_COMMIT, readOptions.getAutoCommit());
+        config.set(JdbcSourceOptions.READER_REUSE_ENABLED, readOptions.isReaderReuseEnabled());
         // Re-read a returned split from its start. Never skip by unstable JDBC row numbers.
         return new JdbcSourceReader<>(
                 () ->

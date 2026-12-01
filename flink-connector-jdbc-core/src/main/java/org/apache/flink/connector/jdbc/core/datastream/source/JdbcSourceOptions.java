@@ -45,6 +45,13 @@ public class JdbcSourceOptions implements Serializable {
             ConfigOptions.key("connectors.jdbc.split-reader.resultset-fetch-size")
                     .intType()
                     .defaultValue(0);
+    public static final ConfigOption<Boolean> READER_REUSE_ENABLED =
+            ConfigOptions.key("connectors.jdbc.split-reader.reuse-enabled")
+                    .booleanType()
+                    // Legacy serialized sources without this key keep their original policy.
+                    // Bounded builders and the incremental bridge explicitly enable reuse.
+                    .defaultValue(false);
+
     public static final ConfigOption<Boolean> AUTO_COMMIT =
             ConfigOptions.key("connectors.jdbc.split-reader.auto-commit")
                     .booleanType()

@@ -29,6 +29,11 @@ import java.util.Optional;
 /** Options for the JDBC scan. */
 public class JdbcReadOptions implements Serializable {
 
+    private static final long serialVersionUID = 7261530444990673756L;
+
+    // Null in objects serialized before this option existed means the default, enabled.
+    private final Boolean readerReuseEnabled;
+
     private final String query;
     private final String partitionColumnName;
     private final List<String> partitionColumnNames;
@@ -70,7 +75,8 @@ public class JdbcReadOptions implements Serializable {
             int partitionDiscoveryBatchSize,
             int partitionDiscoveryQueueCapacity,
             int fetchSize,
-            boolean autoCommit) {
+            boolean autoCommit,
+            boolean readerReuseEnabled) {
         this.query = query;
         this.partitionColumnName = partitionColumnName;
         this.partitionColumnNames =
@@ -92,6 +98,7 @@ public class JdbcReadOptions implements Serializable {
         this.partitionDiscoveryQueueCapacity = partitionDiscoveryQueueCapacity;
         this.fetchSize = fetchSize;
         this.autoCommit = autoCommit;
+        this.readerReuseEnabled = readerReuseEnabled;
     }
 
     public Optional<String> getQuery() {
@@ -166,6 +173,10 @@ public class JdbcReadOptions implements Serializable {
         return fetchSize;
     }
 
+    public boolean isReaderReuseEnabled() {
+        return readerReuseEnabled == null || readerReuseEnabled;
+    }
+
     public boolean getAutoCommit() {
         return autoCommit;
     }
@@ -199,7 +210,8 @@ public class JdbcReadOptions implements Serializable {
                     && partitionDiscoveryBatchSize == options.partitionDiscoveryBatchSize
                     && partitionDiscoveryQueueCapacity == options.partitionDiscoveryQueueCapacity
                     && Objects.equals(fetchSize, options.fetchSize)
-                    && Objects.equals(autoCommit, options.autoCommit);
+                    && Objects.equals(autoCommit, options.autoCommit)
+                    && isReaderReuseEnabled() == options.isReaderReuseEnabled();
         } else {
             return false;
         }
@@ -229,6 +241,7 @@ public class JdbcReadOptions implements Serializable {
 
         protected int fetchSize = 0;
         protected boolean autoCommit = true;
+        protected boolean readerReuseEnabled = true;
 
         /** optional, SQL query statement for this JDBC source. */
         public Builder setQuery(String query) {
@@ -319,6 +332,11 @@ public class JdbcReadOptions implements Serializable {
         }
 
         /** optional, whether to set auto commit on the JDBC driver. */
+        public Builder setReaderReuseEnabled(boolean enabled) {
+            this.readerReuseEnabled = enabled;
+            return this;
+        }
+
         public Builder setAutoCommit(boolean autoCommit) {
             this.autoCommit = autoCommit;
             return this;
@@ -359,7 +377,8 @@ public class JdbcReadOptions implements Serializable {
                     partitionDiscoveryBatchSize,
                     partitionDiscoveryQueueCapacity,
                     fetchSize,
-                    autoCommit);
+                    autoCommit,
+                    readerReuseEnabled);
         }
     }
 }

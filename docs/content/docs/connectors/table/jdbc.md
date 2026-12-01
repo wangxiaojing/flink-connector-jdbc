@@ -1209,3 +1209,20 @@ Discovery/assignment logs report cumulative split count, pending queue size, com
 Local unit verification does not replace deployed TaskManager/JobMaster fault-injection and sink reconciliation tests.
 
 Queue capacity bounds only newly discovered, unassigned splits. Framework assignment tracking for rollback may still grow with cumulative assignments; this is not a constant-memory guarantee for all coordinator state.
+
+### Bounded reader reuse
+
+`scan.reader-reuse.enabled` defaults to `true`. Bounded native JDBC sources and
+incremental dynamic-keyset sources retain one reader and its exclusive connection
+per active subtask across split assignment gaps. Result sets and statements are
+still closed per split. No-more-splits, cancellation, early LIMIT termination and
+failure release the reader. Set it to `false` to restore idle reader retirement.
+Dynamic `all`/composite/OceanBase-aware InputFormat scans already reuse connections
+and are unchanged. Lookup and continuous DataStream sources are unchanged.
+DataStream bounded sources expose `setReaderReuseEnabled(boolean)`.
+
+This does not change split formats, recovery guarantees or transaction settings.
+With auto-commit disabled, retaining a session may retain its transaction longer.
+Invalid connections are closed before replacement in the shared simple provider;
+this cleanup also remains active when reader reuse is disabled. Revert the JAR to
+roll back that cleanup change as well.

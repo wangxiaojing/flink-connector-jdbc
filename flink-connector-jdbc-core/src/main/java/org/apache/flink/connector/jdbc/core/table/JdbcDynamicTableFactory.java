@@ -81,6 +81,7 @@ import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SC
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_NUM;
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_STRATEGY;
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_PARTITION_UPPER_BOUND;
+import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SCAN_READER_REUSE_ENABLED;
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SINK_BUFFER_FLUSH_INTERVAL;
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SINK_BUFFER_FLUSH_MAX_ROWS;
 import static org.apache.flink.connector.jdbc.core.table.JdbcConnectorOptions.SINK_MAX_RETRIES;
@@ -300,6 +301,7 @@ public class JdbcDynamicTableFactory implements DynamicTableSourceFactory, Dynam
         }
         readableConfig.getOptional(SCAN_FETCH_SIZE).ifPresent(builder::setFetchSize);
         builder.setAutoCommit(readableConfig.get(SCAN_AUTO_COMMIT));
+        builder.setReaderReuseEnabled(readableConfig.get(SCAN_READER_REUSE_ENABLED));
         return builder.build();
     }
 
@@ -386,6 +388,7 @@ public class JdbcDynamicTableFactory implements DynamicTableSourceFactory, Dynam
         optionalOptions.add(SCAN_PARTITION_NUM);
         optionalOptions.add(SCAN_FETCH_SIZE);
         optionalOptions.add(SCAN_AUTO_COMMIT);
+        optionalOptions.add(SCAN_READER_REUSE_ENABLED);
         optionalOptions.add(LOOKUP_CACHE_MAX_ROWS);
         optionalOptions.add(LOOKUP_CACHE_TTL);
         optionalOptions.add(LOOKUP_MAX_RETRIES);
@@ -419,7 +422,8 @@ public class JdbcDynamicTableFactory implements DynamicTableSourceFactory, Dynam
                         SINK_MAX_RETRIES,
                         MAX_RETRY_TIMEOUT,
                         SCAN_FETCH_SIZE,
-                        SCAN_AUTO_COMMIT)
+                        SCAN_AUTO_COMMIT,
+                        SCAN_READER_REUSE_ENABLED)
                 .collect(Collectors.toSet());
     }
 

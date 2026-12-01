@@ -192,6 +192,13 @@ public class JdbcConnectorOptions {
                                     + "from the database per round-trip when reading. "
                                     + "If the value is zero, this hint is ignored.");
 
+    public static final ConfigOption<Boolean> SCAN_READER_REUSE_ENABLED =
+            ConfigOptions.key("scan.reader-reuse.enabled")
+                    .booleanType()
+                    .defaultValue(true)
+                    .withDescription(
+                            "Reuse the reader and its exclusive connection across bounded source splits.");
+
     public static final ConfigOption<Boolean> SCAN_AUTO_COMMIT =
             ConfigOptions.key("scan.auto-commit")
                     .booleanType()

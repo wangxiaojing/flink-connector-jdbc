@@ -1209,3 +1209,16 @@ Flink 支持连接到多个使用方言（dialect）的数据库，如 MySQL、O
 本功能的本地工程验证与远端 TM/JM 故障注入、真实 Sink 对账应分别记录，不以本地测试替代生产验证。
 
 queue-capacity 只限制新发现且尚未分配的分片；Flink 为失败回退保存的已分配分片跟踪仍可能随累计分片数增长，并不保证整个作业的协调状态为常量内存。
+
+### 有界读取的 Reader 与连接复用
+
+`scan.reader-reuse.enabled` 默认 `true`。有界原生 Source 和 incremental
+动态分片在分片分配间隙保留 Reader 与其独占连接，每片仍关闭 ResultSet 和 Statement。
+没有更多分片、取消、LIMIT 提前结束或异常时释放。设置 `false` 恢复空闲 Reader 回收。
+动态 all、联合和 OceanBase 感知的 InputFormat 路径已复用连接，保持不变；
+Lookup 与连续无界 DataStream 保持不变。有界 DataStream 提供
+`setReaderReuseEnabled(boolean)`。
+
+不改变分片格式、恢复保证或事务参数。关闭 auto-commit 时会话和事务可能保留更久。
+共享 Simple Provider 会先释放失效连接再替换，此清理修正不受复用开关控制；
+需要一并回退时替换回原 JAR。

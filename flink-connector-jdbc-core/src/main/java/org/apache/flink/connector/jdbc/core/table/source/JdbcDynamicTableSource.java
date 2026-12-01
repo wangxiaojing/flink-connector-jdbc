@@ -381,6 +381,7 @@ public class JdbcDynamicTableSource
                         filterHandlingPolicy,
                         physicalRowDataType,
                         tableIdentifier);
+        newSource.limit = this.limit;
         newSource.resolvedPredicates = new ArrayList<>(this.resolvedPredicates);
         newSource.pushdownParams = Arrays.copyOf(this.pushdownParams, this.pushdownParams.length);
         return newSource;
